@@ -880,30 +880,6 @@ class TestSplitSeeds:
         assert inspector._split_seeds is None
         assert "could not resolve the clicked voxel" in viewer.status
 
-    def test_split_is_blocked_while_a_track_view_is_active(
-        self, fake_labels_cls
-    ):
-        """The projected views cannot supply exact source voxels."""
-        layer = _SplitLabels(_dumbbell())
-        viewer = _FakeViewer([layer])
-        inspector = LabelInspector(viewer)
-        inspector._split_seeds = {
-            "label_id": 1,
-            "t": 0,
-            "coords": [(2, 2), (2, 6)],
-        }
-        inspector._track_view_layer = object()
-
-        inspector.commit_split()
-        assert "normal frame view" in viewer.status
-        assert set(np.unique(layer.data)) == {0, 1}
-        assert inspector._split_seeds is not None  # seeds survive the refusal
-
-        viewer.status = ""  # so the next assert cannot read a stale message
-        inspector._on_click_split(layer, 1, _FakeEvent())
-        assert inspector._split_seeds is None
-        assert "normal frame view" in viewer.status
-
     def test_apply_needs_two_seeds(self, fake_labels_cls):
         """The Apply button explains what is missing."""
         viewer = _FakeViewer([])

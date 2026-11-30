@@ -191,9 +191,11 @@ Notes:
 - **Ctrl+Z** merges the whole split back in one step.
 - Splits are staged in memory; press **Save and Continue** to write them —
   saved splits can no longer be undone.
-- Works in the **normal frame view only** (2D or 3D display) — turn *Track
-  view* off first, since the projected track views cannot resolve a precise
-  source voxel to seed from.
+- Works in the normal frame view and in the **track views**, in 2D or 3D
+  display. A seed clicked in a track view is mapped back to its full-resolution
+  source voxel: exactly in *Stack T along Z*, and in *Max-project Z per T* at
+  the middle of the clicked label's Z-run under the cursor. The watershed then
+  runs on the label's full 3-D shape at that timepoint, as in the normal view.
 - Mutually exclusive with the other click modes; the mode persists as you
   move through image-label pairs.
 
@@ -360,8 +362,11 @@ Notes:
   produces the same label) as the equivalent click in 2D. If that brightest
   sample already belongs to a label, the status bar says which — that cell is
   what you pointed at, and it needs *Grow label to cell* instead.
-- Needs the **normal frame view**: turn *Track view* off, since those views
-  restack or project Z. On a movie with no Z axis, napari's 3D display stacks
+- Works in the **track views** in 2D display. In *Stack T along Z* the
+  clicked pixel maps to its exact `(t, z)`; in *Max-project Z per T* the seed
+  is the brightest raw voxel in the clicked column — the voxel a
+  maximum-intensity display would show there. In a track view's 3D display,
+  and in the normal view of a movie with no Z axis, napari's 3D display stacks
   *time*, so switch back to 2D there.
 - Mutually exclusive with the other click modes; the mode persists as you move
   through image-label pairs.
@@ -413,10 +418,11 @@ Three modes:
   full resolution); only painting is disabled in a downsampled view, since a
   strided pixel cannot be written back losslessly. The status bar reports
   when a view is downsampled.
-- The *Delete label* / *Relabel label* / *Merge touching neighbors* modes, **Ctrl+Z**
-  undo, and **Save Changes and Continue** all work exactly as in the normal
-  view; label files stay TZYX. (*Split merged label* is one exception — it needs
-  precise source voxels as seeds, so turn *Track view* off for it.)
+- Every click mode, **Ctrl+Z** undo, and **Save Changes and Continue** work as
+  in the normal view; label files stay TZYX. The ID-based modes (*Delete*,
+  *Relabel*, *Merge*, *Grow*) only need the clicked ID and timepoint. *Split*
+  and *Add* need a voxel, which is mapped back to the source (see their
+  sections); *Add* needs 2D display there.
 - Editing stays interactive no matter how long the movie is. The 3-D volume is
   built **once** and then kept up to date in place: a delete or relabel touches
   only the affected labels' bounding boxes, and only that box is re-uploaded to

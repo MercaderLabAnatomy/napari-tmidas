@@ -398,18 +398,6 @@ class TestOnClickAdd:
         )
         return inspector, calls
 
-    def test_refused_while_a_track_view_is_active(self):
-        inspector, calls = self._inspector()
-        inspector._track_view_layer = object()
-        layer = _PosLayer(np.zeros((2, 5, 5), dtype=np.uint32))
-        inspector._on_click_add(
-            layer,
-            0,
-            SimpleNamespace(dims_displayed=[1, 2], position=(0, 1, 1)),
-        )
-        assert not calls
-        assert "set Track view to 'Off'" in inspector.viewer.status
-
     def test_3d_click_on_a_label_is_refused(self):
         inspector, calls = self._inspector()
         layer = _PosLayer(np.zeros((2, 3, 5, 5), dtype=np.uint32))
