@@ -3960,11 +3960,8 @@ class LabelInspector:
             )
             if raw_t is None:
                 return  # status already set
-        resolved = self._track_view_voxel(view, coord, 0, raw_t=raw_t)
-        if resolved is None:
-            self.viewer.status = "Add: could not resolve the clicked voxel."
-            return
-        t, spatial = resolved
+        # Background always resolves once the raw column (if any) is read.
+        t, spatial = self._track_view_voxel(view, coord, 0, raw_t=raw_t)
         self.add_label_at_timepoint(spatial, t, raw_t=raw_t)
 
     def _add_from_ray(self, layer, event, dims_displayed) -> None:

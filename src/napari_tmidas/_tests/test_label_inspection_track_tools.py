@@ -166,24 +166,27 @@ class TestSplitThroughTrackView:
         assert LabelInspector._track_view_voxel(view, (0, 1, 1), 7) is None
 
 
+def _recording(base, mode, raw=None):
+    """Track-view inspector whose add / raw-read calls are recorded."""
+    inspector, _wrapper, view_layer = _inspector(base, mode)
+    calls, reads = [], []
+    inspector.add_label_at_timepoint = lambda c, t, raw_t=None: (
+        calls.append((tuple(c), t, raw_t is not None))
+    )
+
+    def _raw(_data, t, _channel):
+        reads.append(t)
+        return raw
+
+    inspector._raw_slice_at = _raw
+    return inspector, view_layer, calls, reads
+
+
 class TestAddThroughTrackView:
-    def _recording(self, base, mode, raw=None):
-        inspector, wrapper, view_layer = _inspector(base, mode)
-        calls, reads = [], []
-        inspector.add_label_at_timepoint = lambda c, t, raw_t=None: (
-            calls.append((tuple(c), t, raw_t is not None))
-        )
-
-        def _raw(_data, t, _channel):
-            reads.append(t)
-            return raw
-
-        inspector._raw_slice_at = _raw
-        return inspector, view_layer, calls, reads
 
     def test_stacked_view_maps_the_click_exactly(self):
         base = np.zeros((2, 3, 6, 6), dtype=np.uint32)
-        inspector, view_layer, calls, reads = self._recording(base, "stack")
+        inspector, view_layer, calls, reads = _recording(base, "stack")
 
         inspector._on_click_add(view_layer, 0, _click((5, 2, 4)))
 
@@ -194,7 +197,7 @@ class TestAddThroughTrackView:
         base = np.zeros((2, 4, 6, 6), dtype=np.uint32)
         raw = np.zeros((4, 6, 6), dtype=np.uint16)
         raw[2, 3, 1] = 500
-        inspector, view_layer, calls, reads = self._recording(
+        inspector, view_layer, calls, reads = _recording(
             base, "max", raw
         )
 
@@ -205,7 +208,7 @@ class TestAddThroughTrackView:
 
     def test_click_on_a_label_is_refused(self):
         base = np.zeros((1, 2, 4, 4), dtype=np.uint32)
-        inspector, view_layer, calls, _ = self._recording(base, "max")
+        inspector, view_layer, calls, _ = _recording(base, "max")
 
         inspector._on_click_add(view_layer, 5, _click((0, 1, 1)))
 
@@ -214,7 +217,7 @@ class TestAddThroughTrackView:
 
     def test_3d_display_is_sent_back_to_2d(self):
         base = np.zeros((1, 2, 4, 4), dtype=np.uint32)
-        inspector, view_layer, calls, _ = self._recording(base, "stack")
+        inspector, view_layer, calls, _ = _recording(base, "stack")
 
         inspector._on_click_add(view_layer, None, _click((0, 1, 1), (0, 1, 2)))
 
@@ -237,3 +240,60 @@ def test_every_click_mode_keeps_ctrl_z_on_the_track_view(mode):
 
     bound = inspector._track_view_layer.bound_keys.get("Control-Z")
     assert bound == inspector._on_undo_key
+
+
+class TestTrackViewEdges:
+    def test_base_view_leaves_the_mapping_to_subclasses(self):
+        view = mod._TrackView(np.zeros((2, 4, 4), np.uint32))
+        with pytest.raises(NotImplementedError):
+            view.t_of_plane(0)
+        with pytest.raises(NotImplementedError):
+            view._z_candidates(0)
+
+    def test_tyx_voxel_has_no_z(self):
+        view = _StackedTrackView(np.zeros((3, 8, 8), np.uint32))
+        assert LabelInspector._track_view_voxel(view, (1, 2, 3), 1) == (
+            1,
+            (2, 3),
+        )
+
+    def test_projected_background_needs_the_raw_column(self):
+        view = _MaxProjTrackView(np.zeros((1, 3, 4, 4), np.uint32))
+        assert LabelInspector._track_view_voxel(view, (0, 1, 1), 0) is None
+
+
+class TestAddThroughTrackViewEdges:
+    def test_off_canvas_click_does_nothing(self):
+        base = np.zeros((1, 2, 4, 4), dtype=np.uint32)
+        inspector, view_layer, calls, _ = _recording(base, "stack")
+
+        inspector._on_click_add(view_layer, None, _click((0, 1, 1)))
+
+        assert not calls
+
+    @pytest.mark.parametrize(
+        "world_to_data",
+        [lambda _p: np.zeros(2), lambda _p: 1 / 0],
+        ids=["wrong-rank", "raises"],
+    )
+    def test_unresolvable_click_is_reported(self, world_to_data):
+        base = np.zeros((1, 2, 4, 4), dtype=np.uint32)
+        inspector, view_layer, calls, _ = _recording(base, "stack")
+        view_layer.world_to_data = world_to_data
+
+        inspector._on_click_add(view_layer, 0, _click((0, 1, 1)))
+
+        assert not calls
+        assert "could not resolve the clicked voxel" in (
+            inspector.viewer.status
+        )
+
+    def test_unreadable_raw_stops_the_add(self):
+        base = np.zeros((1, 2, 4, 4), dtype=np.uint32)
+        # _raw_slice_at returns None (and sets its own status) on failure.
+        inspector, view_layer, calls, reads = _recording(base, "max")
+
+        inspector._on_click_add(view_layer, 0, _click((0, 1, 1)))
+
+        assert reads == [0]
+        assert not calls
