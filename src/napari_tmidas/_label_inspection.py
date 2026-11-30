@@ -612,6 +612,33 @@ class _TrackView:
         """The view plane indices that show timepoint *t*."""
         raise NotImplementedError
 
+    def t_of_plane(self, plane: int) -> int:
+        """The source timepoint view plane *plane* shows."""
+        raise NotImplementedError
+
+    def _z_candidates(self, plane: int):
+        """Source Z indices view plane *plane* may have come from, or None
+        for a TYX source (which has no Z axis)."""
+        raise NotImplementedError
+
+    def to_source(self, coord):
+        """Map a view voxel ``(plane, y, x)`` back to the source.
+
+        Returns ``(t, zs, y, x)``: *zs* is None for a TYX source, a
+        one-element range when the view keeps Z (stacked), or every Z of
+        the timepoint when the view projected it away — the caller picks
+        among those with what it knows (the clicked label, the raw signal).
+        YX are scaled back by the subsampling step; ``plane[::step]`` picks
+        exactly pixel ``y * step``, so the mapped pixel carries the very
+        value the view showed.
+        """
+        plane, y, x = (int(c) for c in coord)
+        plane = min(max(plane, 0), self.shape[0] - 1)
+        n_y, n_x = self._source.shape[-2:]
+        y = min(max(y, 0) * self.yx_step, n_y - 1)
+        x = min(max(x, 0) * self.yx_step, n_x - 1)
+        return self.t_of_plane(plane), self._z_candidates(plane), y, x
+
     def refresh_timepoint(self, t: int):
         """Recompute cached planes for timepoint *t* only.
 
@@ -840,6 +867,15 @@ class _StackedTrackView(_TrackView):
     def _planes_of_t(self, t: int):
         return range(t * self.n_z, (t + 1) * self.n_z)
 
+    def t_of_plane(self, plane: int) -> int:
+        return int(plane) // self.n_z
+
+    def _z_candidates(self, plane: int):
+        if self._source.ndim == 3:
+            return None
+        z = int(plane) % self.n_z
+        return range(z, z + 1)
+
     def __setitem__(self, index, value):
         if self.yx_step != 1:
             raise TypeError(
@@ -927,6 +963,12 @@ class _MaxProjTrackView(_TrackView):
 
     def _planes_of_t(self, t: int):
         return (t,)
+
+    def t_of_plane(self, plane: int) -> int:
+        return int(plane)
+
+    def _z_candidates(self, plane: int):
+        return None if self._source.ndim == 3 else range(self.n_z)
 
     def refresh_timepoint(self, t: int):
         # Unlike apply_mapping, this re-projects the timepoint exactly, so
@@ -1509,16 +1551,9 @@ class LabelInspector:
             name=f"Labels ({os.path.basename(label_path)})",
         )
 
-        # Click-to-delete / click-to-relabel modes persist across pairs;
-        # rebind their shared Ctrl+Z undo on the freshly created layer.
-        if (
-            self._click_delete_cb is not None
-            or self._click_relabel_cb is not None
-            or self._click_split_cb is not None
-            or self._click_merge_cb is not None
-            or self._click_grow_cb is not None
-            or self._click_add_cb is not None
-        ):
+        # Click modes persist across pairs; rebind their shared Ctrl+Z undo
+        # on the freshly created layer.
+        if self._any_click_mode_on():
             self._bind_undo_key(new_labels_layer, True)
 
         # Track view persists across pairs; rebuild it over the new labels.
@@ -1968,11 +2003,9 @@ class LabelInspector:
                 return None
         if plane is None:
             return None
-        if isinstance(data, _StackedTrackView):
-            t = plane // data.n_z
-        else:  # max-projection view (plane == t) or the regular layer
-            t = plane
-        n_t = data.n_t if isinstance(data, _TrackView) else data.shape[0]
+        is_view = isinstance(data, _TrackView)
+        t = data.t_of_plane(plane) if is_view else plane
+        n_t = data.n_t if is_view else data.shape[0]
         return min(max(t, 0), n_t - 1)
 
     def _iter_label_raw_slices(self, labels_data, raw):
@@ -2410,6 +2443,20 @@ class LabelInspector:
         if callable(undo):
             undo()
 
+    def _any_click_mode_on(self) -> bool:
+        """Whether any click tool is active (they share the Ctrl+Z undo)."""
+        return any(
+            cb is not None
+            for cb in (
+                self._click_delete_cb,
+                self._click_relabel_cb,
+                self._click_split_cb,
+                self._click_merge_cb,
+                self._click_grow_cb,
+                self._click_add_cb,
+            )
+        )
+
     def _bind_undo_key(self, layer, bind: bool) -> None:
         """(Un)bind Ctrl+Z for delete-undo.
 
@@ -2542,13 +2589,7 @@ class LabelInspector:
             with contextlib.suppress(ValueError):
                 self.viewer.mouse_drag_callbacks.remove(self._click_delete_cb)
             self._click_delete_cb = None
-            if (
-                self._click_relabel_cb is None
-                and self._click_split_cb is None
-                and self._click_merge_cb is None
-                and self._click_grow_cb is None
-                and self._click_add_cb is None
-            ):
+            if not self._any_click_mode_on():
                 self._bind_undo_key(self._find_labels_layer(), False)
             self.viewer.status = "Click-to-delete OFF."
 
@@ -2584,13 +2625,7 @@ class LabelInspector:
             with contextlib.suppress(ValueError):
                 self.viewer.mouse_drag_callbacks.remove(self._click_relabel_cb)
             self._click_relabel_cb = None
-            if (
-                self._click_delete_cb is None
-                and self._click_split_cb is None
-                and self._click_merge_cb is None
-                and self._click_grow_cb is None
-                and self._click_add_cb is None
-            ):
+            if not self._any_click_mode_on():
                 self._bind_undo_key(self._find_labels_layer(), False)
             self.viewer.status = "Click-to-relabel OFF."
 
@@ -2643,7 +2678,8 @@ class LabelInspector:
         exactly; the non-displayed axes come from the dims sliders.  In 3-D
         display ``world_to_data`` of the cursor lands on the near plane, not
         the clicked voxel, so the pick ray is marched to the first voxel of
-        *label_id* — the same voxel napari's ``get_value`` returned.
+        *label_id* — the same voxel napari's ``get_value`` returned.  A
+        track-view voxel is mapped back to the source it was drawn from.
         """
         data = getattr(layer, "data", None)
         if getattr(data, "ndim", 0) < 3:
@@ -2665,7 +2701,38 @@ class LabelInspector:
             if full.shape[0] != shape.shape[0]:
                 return None
             coord = np.clip(np.rint(full).astype(np.intp), 0, shape - 1)
+        if isinstance(data, _TrackView):
+            return self._track_view_voxel(data, coord, label_id)
         return int(coord[0]), tuple(int(c) for c in coord[1:])
+
+    @staticmethod
+    def _track_view_voxel(view, coord, label_id, raw_t=None):
+        """``(t, spatial_coord)`` in the source for view voxel *coord*.
+
+        The stacked view keeps every ``(t, z)`` plane, so the mapping is
+        exact.  The Z-max-projection has thrown Z away, so it is recovered
+        from the column of source voxels behind the clicked pixel: on a
+        label, the middle of the Z-run carrying *label_id* (the projection
+        showed that ID, so at least one does); on background — the add
+        tool's case — the brightest voxel of *raw_t* in that column, which
+        is the voxel a maximum-intensity display puts under the cursor.
+        Returns None when Z cannot be resolved.
+        """
+        t, zs, y, x = view.to_source(coord)
+        if zs is None:
+            return t, (y, x)
+        if len(zs) == 1:
+            return t, (zs[0], y, x)
+        if label_id:
+            column = np.asarray(view._t_slice(t)[:, y, x])
+            hits = np.nonzero(column == label_id)[0]
+            if not hits.size:
+                return None
+            return t, (int(hits[hits.size // 2]), y, x)
+        if raw_t is None:
+            return None
+        column = np.asarray(raw_t[:, y, x], dtype=float)
+        return t, (int(np.argmax(column)), y, x)
 
     def split_label_at_timepoint(self, label_id, t, seeds) -> None:
         """Split the *label_id* region at timepoint *t* by *seeds*.
@@ -2790,15 +2857,10 @@ class LabelInspector:
         Plain left-click adds one seed per cell of a merged label;
         Ctrl+left-click removes the most recently placed seed.  A click on a
         different label or timepoint starts a fresh seed set.  Nothing is
-        written until :meth:`commit_split` (the Apply button) runs.
+        written until :meth:`commit_split` (the Apply button) runs.  In a
+        track view the seed is mapped back to its source voxel (see
+        :meth:`_track_view_voxel`), so seeds are always full-resolution.
         """
-        if self._track_view_layer is not None:
-            self._split_seeds = None
-            self.viewer.status = (
-                "Split works only in the normal frame view — set Track "
-                "view to 'Off' first."
-            )
-            return
         modifiers = getattr(event, "modifiers", None) or ()
         if "Control" in modifiers:
             active = self._split_seeds
@@ -2852,12 +2914,6 @@ class LabelInspector:
                 "label first."
             )
             return
-        if self._track_view_layer is not None:
-            self.viewer.status = (
-                "Split works only in the normal frame view — set Track "
-                "view to 'Off' first."
-            )
-            return
         label_id = active["label_id"]
         t = active["t"]
         seeds = list(active["coords"])
@@ -2871,8 +2927,8 @@ class LabelInspector:
         While enabled, click two points inside one under-segmented label to
         divide it — at the clicked timepoint only — with a seeded watershed;
         the split-off part gets a fresh globally-unique ID.  Ctrl+Z merges
-        the last split back.  Track view must be off (a split needs precise
-        source voxels, which the projected views don't provide).
+        the last split back.  Works in the track views too: each seed is
+        mapped back to a source voxel of the clicked label.
         """
         if enabled and self._click_split_cb is None:
             self.enable_click_delete(False)
@@ -2890,20 +2946,14 @@ class LabelInspector:
                 "Click-to-split ON: click one point inside each cell of a "
                 "merged label, then press 'Apply split' (Ctrl+click removes "
                 "the last seed). Each part after the first gets a new ID; "
-                "Ctrl+Z merges the split back. Turn Track view off to use it."
+                "Ctrl+Z merges the split back."
             )
         elif not enabled and self._click_split_cb is not None:
             with contextlib.suppress(ValueError):
                 self.viewer.mouse_drag_callbacks.remove(self._click_split_cb)
             self._click_split_cb = None
             self._split_seeds = None
-            if (
-                self._click_delete_cb is None
-                and self._click_relabel_cb is None
-                and self._click_merge_cb is None
-                and self._click_grow_cb is None
-                and self._click_add_cb is None
-            ):
+            if not self._any_click_mode_on():
                 self._bind_undo_key(self._find_labels_layer(), False)
             self.viewer.status = "Click-to-split OFF."
 
@@ -3120,13 +3170,7 @@ class LabelInspector:
             with contextlib.suppress(ValueError):
                 self.viewer.mouse_drag_callbacks.remove(self._click_merge_cb)
             self._click_merge_cb = None
-            if (
-                self._click_delete_cb is None
-                and self._click_relabel_cb is None
-                and self._click_split_cb is None
-                and self._click_grow_cb is None
-                and self._click_add_cb is None
-            ):
+            if not self._any_click_mode_on():
                 self._bind_undo_key(self._find_labels_layer(), False)
             self.viewer.status = "Click-to-merge-neighbors OFF."
 
@@ -3521,13 +3565,7 @@ class LabelInspector:
             with contextlib.suppress(ValueError):
                 self.viewer.mouse_drag_callbacks.remove(self._click_grow_cb)
             self._click_grow_cb = None
-            if (
-                self._click_delete_cb is None
-                and self._click_relabel_cb is None
-                and self._click_split_cb is None
-                and self._click_merge_cb is None
-                and self._click_add_cb is None
-            ):
+            if not self._any_click_mode_on():
                 self._bind_undo_key(self._find_labels_layer(), False)
             self.viewer.status = "Click-to-grow OFF."
 
@@ -3843,20 +3881,31 @@ class LabelInspector:
         and a missed cell has none, so the ray is marched and the brightest
         unlabeled voxel on it — the one napari's maximum-intensity rendering
         put under the cursor — becomes the seed (:meth:`_ray_signal_voxel`).
-        The track views project or restack Z, so they are still refused.
+        In a track view's 2-D display the clicked pixel is mapped back to its
+        source voxel (:meth:`_track_view_voxel`); its 3-D display runs time
+        along the view axis, so there a click is sent back to 2-D.
         """
-        if self._track_view_layer is not None:
-            self.viewer.status = (
-                "Add works only in the normal frame view — set Track view to "
-                "'Off' first."
-            )
-            return
         occupied = (
             f"Add: that pixel already belongs to label {label_id} — click "
             "a cell that has no label, or use click-to-grow to extend "
             "this one."
         )
         dims_displayed = list(getattr(event, "dims_displayed", None) or [])
+        data = getattr(layer, "data", None)
+        if isinstance(data, _TrackView):
+            if len(dims_displayed) == 3:
+                self.viewer.status = (
+                    "Add: in a track view napari's 3D display stacks time, "
+                    "not Z — switch to 2D display to add a cell."
+                )
+                return
+            if label_id is None:
+                return  # off-canvas
+            if label_id:
+                self.viewer.status = occupied
+                return
+            self._add_from_track_view(layer, event)
+            return
         if len(dims_displayed) == 3:
             # In 3-D a ray that meets no label returns None, which here is
             # the ordinary case — a missed cell has no label to hit — so it
@@ -3871,7 +3920,6 @@ class LabelInspector:
         if label_id:
             self.viewer.status = occupied
             return
-        data = getattr(layer, "data", None)
         shape = np.asarray(getattr(data, "shape", ()), dtype=np.intp)
         try:
             full = np.asarray(layer.world_to_data(event.position), dtype=float)
@@ -3885,6 +3933,36 @@ class LabelInspector:
             self.add_label_at_timepoint(tuple(coord[1:]), int(coord[0]))
         else:
             self.add_label_at_timepoint(tuple(coord), 0)
+
+    def _add_from_track_view(self, layer, event) -> None:
+        """Add a missed cell from a 2-D click on a track view.
+
+        The stacked view maps the pixel to its exact ``(t, z, y, x)``.  The
+        Z-max-projection has no Z to read back, so the raw timepoint is
+        loaded and the brightest voxel in the clicked column becomes the
+        seed; the same slice is then handed on, so the click costs one read.
+        """
+        view = layer.data
+        try:
+            full = np.asarray(layer.world_to_data(event.position), dtype=float)
+        except Exception:
+            full = np.empty(0)
+        if full.shape[0] != 3:
+            self.viewer.status = "Add: could not resolve the clicked voxel."
+            return
+        shape = np.asarray(view.shape, dtype=np.intp)
+        coord = np.clip(np.rint(full).astype(np.intp), 0, shape - 1)
+        t, zs, _, _ = view.to_source(coord)
+        raw_t = None
+        if zs is not None and len(zs) > 1:
+            raw_t = self._raw_slice_at(
+                self._find_labels_layer().data, t, self.add_channel
+            )
+            if raw_t is None:
+                return  # status already set
+        # Background always resolves once the raw column (if any) is read.
+        t, spatial = self._track_view_voxel(view, coord, 0, raw_t=raw_t)
+        self.add_label_at_timepoint(spatial, t, raw_t=raw_t)
 
     def _add_from_ray(self, layer, event, dims_displayed) -> None:
         """Add a missed cell from a click in napari's 3-D display.
@@ -3955,19 +4033,13 @@ class LabelInspector:
                 "Click-to-add ON: click a cell that has no label and SAM2 "
                 "segments it into a new one at that timepoint. The first "
                 "click loads the model (a few seconds). Ctrl+Z removes the "
-                "last added label. Turn Track view off to use it."
+                "last added label."
             )
         elif not enabled and self._click_add_cb is not None:
             with contextlib.suppress(ValueError):
                 self.viewer.mouse_drag_callbacks.remove(self._click_add_cb)
             self._click_add_cb = None
-            if (
-                self._click_delete_cb is None
-                and self._click_relabel_cb is None
-                and self._click_split_cb is None
-                and self._click_merge_cb is None
-                and self._click_grow_cb is None
-            ):
+            if not self._any_click_mode_on():
                 self._bind_undo_key(self._find_labels_layer(), False)
             self.viewer.status = "Click-to-add OFF."
 
@@ -4055,10 +4127,11 @@ class LabelInspector:
             # the view's read-only __setitem__ is the hard backstop.
             with contextlib.suppress(Exception):
                 self._track_view_layer.editable = False
-        if (
-            self._click_delete_cb is not None
-            or self._click_relabel_cb is not None
-        ):
+        # The view layer is new and becomes the active one, so it needs the
+        # undo binding too — for every click mode, or Ctrl+Z on it falls
+        # through to napari's paint undo and a merge / grow / split / add
+        # could not be undone in the track view.
+        if self._any_click_mode_on():
             self._bind_undo_key(self._find_labels_layer(), True)
         downsample_note = (
             (
@@ -4286,8 +4359,7 @@ def label_inspector(
                 "• Split — for one label spanning several touching cells: "
                 "click one point per cell, then 'Apply split'. A seeded "
                 "watershed divides it at the constrictions; each part after "
-                "the first gets a new ID. Ctrl+click removes the last seed. "
-                "Needs Track view off.\n"
+                "the first gets a new ID. Ctrl+click removes the last seed.\n"
                 "• Merge touching neighbors — for one cell broken into "
                 "several IDs: click one fragment and every label sharing a "
                 "border with it merges into it.\n"
@@ -4297,8 +4369,8 @@ def label_inspector(
                 "• Add missed cell — for a cell with no label at all: click "
                 "inside it and SAM2 segments it into a new label with a "
                 "fresh ID. In 3D display the click takes the brightest "
-                "unlabeled voxel along the view ray. Needs Track view "
-                "off.\n\n"
+                "unlabeled voxel along the view ray. In a Track view use 2D "
+                "display.\n\n"
                 "The two SAM2 modes need the SAM2 environment, which the "
                 "'Batch Crop Anything' widget installs; the first click of a "
                 "session loads the model (a few seconds)."
