@@ -404,6 +404,27 @@ def _align_candidate(
 )
 @chunked(trailing_whole=2)
 def labels_to_binary(image: np.ndarray) -> np.ndarray:
+    """Turn a label image into a binary mask.
+
+    Parameters
+    ----------
+    image : np.ndarray
+        Label image of any dimensionality.
+
+    Returns
+    -------
+    np.ndarray
+        ``uint8`` mask of the same shape: 255 where ``image`` is non-zero.
+
+    Notes
+    -----
+    Every pixel/voxel with a non-zero label becomes 255 and background (0)
+    stays 0. The output is 8-bit, with the input's shape. Each pixel is
+    converted on its own, so the dimension order doesn't matter.
+
+    All labels become one foreground, so objects that touch can no longer be
+    told apart. **Binary to Labels** numbers the connected regions again.
+    """
     arr = _to_array(image)
     result = np.zeros(arr.shape, dtype=np.uint8)
     np.copyto(result, 255, where=arr != 0)
@@ -418,6 +439,28 @@ def labels_to_binary(image: np.ndarray) -> np.ndarray:
 )
 @chunked(trailing_whole=2)
 def invert_binary_labels(image: np.ndarray) -> np.ndarray:
+    """Swap foreground and background of a binary or label image.
+
+    Parameters
+    ----------
+    image : np.ndarray
+        Binary mask or label image of any dimensionality.
+
+    Returns
+    -------
+    np.ndarray
+        ``uint8`` mask of the same shape: 255 where ``image`` is zero.
+
+    Notes
+    -----
+    Background (0) becomes 255 and every non-zero pixel/voxel becomes 0,
+    whatever its value. The output is 8-bit, with the input's shape. Each
+    pixel is converted on its own, so the dimension order doesn't matter.
+
+    On a label image this gives the space between the objects as one mask.
+    The label IDs are lost: inverting twice gives the mask that **Labels to
+    Binary** makes, not the original labels.
+    """
     arr = _to_array(image)
     result = np.zeros(arr.shape, dtype=np.uint8)
     np.copyto(result, 255, where=arr == 0)
@@ -454,6 +497,17 @@ def filter_label_by_id(image: np.ndarray, label_id: int = 1) -> np.ndarray:
     -------
     np.ndarray
         Filtered label image with only the specified label ID preserved
+
+    Notes
+    -----
+    Pixels/voxels whose value is ``label_id`` keep it; everything else
+    becomes 0. The data type and shape stay the same. Each pixel is checked
+    on its own, so the dimension order doesn't matter, and in a time series
+    the label is kept in every timepoint: with tracked labels, whose ID stays
+    the same over time, this extracts one track.
+
+    If no pixel has the ID, the output is empty (all 0) and is still saved.
+    Hover over an object in napari to see its ID.
     """
     arr = _to_array(image)
     result = np.where(arr == label_id, arr, 0).astype(arr.dtype)
@@ -474,6 +528,43 @@ def filter_label_by_id(image: np.ndarray, label_id: int = 1) -> np.ndarray:
 )
 @lazy_capable
 def mirror_labels(image: np.ndarray, axis: int = 0) -> np.ndarray:
+    """Reflect a label image at its slice with the largest area.
+
+    Parameters
+    ----------
+    image : np.ndarray
+        Label image with at least one dimension.
+    axis : int
+        Array axis to mirror along; negative values count from the end.
+
+    Returns
+    -------
+    np.ndarray
+        The reflected labels, with IDs offset by the input's largest ID, in
+        an array of the input's shape and data type.
+
+    Notes
+    -----
+    1. **Find the mirror plane.** Count the non-zero pixels in each slice
+       along ``axis`` (0 is the first axis, e.g. Z of a ZYX stack, but T of
+       a TZYX stack). The slice with the most is the mirror plane; if
+       several share the maximum, the first one.
+    2. **Reflect.** Output slice *i* is input slice *2k - i*, where *k* is
+       the mirror plane, so the stack is flipped about slice *k*, which
+       stays in place. Output slices whose reflection falls outside the
+       stack are empty.
+    3. **Offset the IDs.** Every label is increased by the largest label ID
+       in the input (with largest ID 3, label 1 becomes 4), so the mirrored
+       labels don't clash with the original ones.
+
+    The output contains only the reflected labels, not the original ones,
+    and keeps the input's shape. An image without labels is returned
+    unchanged.
+
+    The offset is added in the input's data type: with 8-bit labels, IDs
+    above 255 wrap around (200 + 200 gives 144). Use 16-bit or 32-bit labels
+    if twice the largest ID doesn't fit in 255.
+    """
     if _is_lazy(image):
         return _mirror_labels_lazy(image, axis)
 
@@ -666,6 +757,31 @@ def intersect_label_images(
     lazy input: a lazy primary is intersected with a lazily opened pair voxel
     by voxel, so neither stack is read whole.  It is a plain parameter rather
     than ``@lazy_capable``, which would strip it before the body sees it.
+
+    Notes
+    -----
+    Works on pairs of label files in the same folder that share a base name,
+    e.g. ``cell01_a.tif`` and ``cell01_b.tif`` with the default suffixes.
+    The suffixes include the file extension.
+
+    1. **Pick the pairs.** Only files ending with ``primary_suffix`` are
+       processed. Files ending with ``secondary_suffix`` are skipped with a
+       warning and give no output. Any other selected file is an error, and
+       so is a primary file whose pair is missing.
+    2. **Intersect.** The output keeps the primary image's label IDs where
+       both images are non-zero, and is 0 everywhere else. The secondary
+       image only acts as a mask: its IDs are not used. A primary label that
+       partly overlaps is cut to the overlap; one that doesn't overlap
+       disappears.
+    3. **Data type.** The output has the larger of the two data types, e.g.
+       16-bit for an 8-bit and a 16-bit image.
+
+    The two images normally have the same shape. If not, axes of size 1 are
+    dropped or added to match the number of dimensions. If the shapes still
+    differ, the secondary image is shifted so that the centre of its
+    non-zero content lies on the centre of the primary's, then cropped or
+    padded to the primary's shape. Check the result in that case: centring
+    the content is not image registration.
     """
 
     if not primary_suffix or not secondary_suffix:
@@ -808,6 +924,33 @@ def keep_slice_range_by_area(image: np.ndarray, axis: int = 0) -> np.ndarray:
     numpy.ndarray
         Volume with the same shape as input, but with label content zeroed outside the
         minimum and maximum area slice range (inclusive).
+
+    Notes
+    -----
+    1. **Measure.** Count the non-zero pixels in each slice along ``axis``
+       (0 is the first axis, e.g. Z of a ZYX stack). Empty slices have area
+       0.
+    2. **Find the range.** Find the slice with the smallest area and the
+       slice with the largest. If several slices share the smallest (or
+       largest) area, the first one counts.
+    3. **Trim.** Keep the slices between the two, both included, and set
+       every other slice to 0. The image keeps its shape, so it still lines
+       up with the intensity image.
+
+    If all slices have the same area, the image is returned unchanged. The
+    input needs at least 3 dimensions.
+
+    Which part is kept depends on where the first smallest slice is, so
+    check the result. Examples, with the area of each slice:
+
+    | Slice areas | Smallest, largest | Slices kept |
+    |---|---|---|
+    | 0 0 0 1 2 4 2 1 0 0 | slice 0, slice 5 | 0 to 5: the object up to its largest slice |
+    | 3 4 6 8 5 2 | slice 5, slice 3 | 3 to 5: from the largest slice on |
+
+    When empty slices lie before the object, as in the first example, the
+    smallest area is the first empty slice, and the function keeps the
+    object from its start up to its largest slice.
     """
 
     if image.ndim < 3:
@@ -1717,6 +1860,23 @@ def rgb_to_labels(
     --------
     numpy.ndarray
         Label image where each color is mapped to the specified label value
+
+    Notes
+    -----
+    Only three exact colours are recognised. Every pixel whose colour is
+    exactly pure blue (0, 0, 255), pure green (0, 255, 0) or pure red
+    (255, 0, 0) gets that colour's label value. Every other pixel becomes 0,
+    including darker or lighter shades, mixed colours such as yellow, white,
+    and the blended pixels at antialiased edges.
+
+    The last axis must hold the three colour values (RGB); RGBA images are
+    rejected. The output is a 32-bit label image with the colour axis
+    removed.
+
+    This gives one value per colour, not one per object: all blue objects
+    share the blue label value. **Semantic to Instance Segmentation** then
+    numbers each object. Set a colour's label value to 0 to ignore that
+    colour; giving two colours the same value merges them.
     """
     # Ensure the image is a proper RGB image
     if image.ndim < 3 or image.shape[-1] != 3:

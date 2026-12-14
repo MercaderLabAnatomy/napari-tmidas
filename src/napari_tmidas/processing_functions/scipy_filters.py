@@ -75,7 +75,7 @@ if SCIPY_AVAILABLE:
     @BatchProcessingRegistry.register(
         name="Resize Labels (Nearest, SciPy)",
         suffix="_scaled",
-        description="Resize a label mask or label image by a scale factor using nearest-neighbor interpolation (scipy.ndimage.zoom, grid_mode=True) to preserve label integrity without shifting position.",
+        description="Scale a label mask or label image about the image centre by a factor, with nearest-neighbor interpolation so label values are preserved. The image keeps its size.",
         parameters={
             "scale_factor": {
                 "type": "float",
@@ -118,6 +118,32 @@ if SCIPY_AVAILABLE:
         -------
         np.ndarray
             Resized label image with same dimensions as input
+
+        Notes
+        -----
+        1. **Split.** Each 2D image or 3D volume is scaled on its own: every
+           timepoint and channel separately. For 3D and larger images, set
+           the dimension order (``Auto`` gives an error), so that time is not
+           scaled like Z.
+        2. **Scale.** Z, Y and X are all scaled by ``scale_factor``, counted
+           in pixels/voxels: with anisotropic voxels, the object is scaled
+           by the same number of voxels per axis, not the same distance in
+           µm. Nearest-neighbor interpolation gives every new pixel the label
+           of the nearest original pixel, so labels never blend and no new
+           IDs appear. Shrinking can remove thin parts and small objects
+           completely.
+        3. **Keep the size.** The image keeps its shape: a shrunken result
+           is placed in the centre and padded with 0, an enlarged one is
+           cropped to its central part.
+
+        **Objects move unless they are at the centre.** The scaling is about
+        the centre of the image, not each object's centre, like zooming the
+        whole image. Shrinking moves objects towards the image centre, and
+        enlarging moves them outwards, so objects near the border leave the
+        image. In a 40 x 40 image with ``scale_factor = 0.5``, an object at
+        rows and columns 2 to 9 ends up at 11 to 14. The labels therefore
+        stay aligned with the intensity image only if that is scaled about
+        its centre by the same factor.
         """
         scale_factor = float(scale_factor)
         if scale_factor == 1.0:
@@ -246,6 +272,45 @@ if SCIPY_AVAILABLE:
         -------
         numpy.ndarray
             Single label image containing all three layers with unique label IDs.
+
+        Notes
+        -----
+        1. **Shrink.** Make two copies of the label image, shrunk to 67% and
+           33% of its size about the image centre, as **Resize Labels**
+           does.
+        2. **Layer.** The 33% copy is the core, the 67% copy minus the core
+           is the middle layer, and the original object minus the 67% copy
+           is the outer layer.
+        3. **Number.** Object *n* becomes *n* (core), *n + max* (middle)
+           and *n + 2 max* (outer), where *max* is the largest label ID in
+           the whole file. With *max* = 10, object 3 becomes 3, 13 and 23.
+           Because *max* is taken from the whole file, a tracked object gets
+           the same layer IDs in every timepoint. The data type is widened if
+           *3 max* doesn't fit.
+
+        For a round object at the centre of the image, the layer boundaries
+        lie at 1/3 and 2/3 of its radius, giving three layers of about equal
+        thickness.
+
+        **Only for an object at the centre of the image.** The copies are
+        shrunk about the image centre, not each object's centre. For an
+        object away from the centre, the core and middle layer shift
+        towards the image centre and can lie partly or entirely outside the
+        object: in a 60 x 60 image, the core of a disc centred at (10, 10)
+        lands outside the disc. Crop the image around a single object first,
+        e.g. a spheroid or organoid.
+
+        **Half bodies** (``is_half_body``): for an object cut in half, such
+        as a half-spheroid imaged up to its cut surface. Along ``cut_axis``
+        (0 = Z, 1 = Y, 2 = X of a ZYX volume), the image is cropped to the
+        object's extent and mirrored at the end with the larger area, which
+        is taken to be the cut surface. The layers are computed for the
+        completed body, and the original half is kept, so the cut surface
+        shows all three layers.
+
+        **Dimensions:** each 2D image or 3D volume (every timepoint and
+        channel) is layered separately. For 3D and larger images, set the
+        dimension order (``Auto`` gives an error).
         """
         name = "Subdivide Labels into 3 Layers"
         block_ndim = _check_spatial_order(

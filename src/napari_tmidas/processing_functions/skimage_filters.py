@@ -796,7 +796,7 @@ if SKIMAGE_AVAILABLE:
                 "default": 100,
                 "min": 1,
                 "max": 100000,
-                "description": "Remove labels smaller than: ",
+                "description": "Labels with this many pixels/voxels or fewer are removed",
             },
         },
     )
@@ -812,8 +812,8 @@ if SKIMAGE_AVAILABLE:
 
         Works for 2D, 3D, and higher dimensional label images (4D = TZYX, CZYX, etc.).
         For 4D+ data, processes each 3D volume independently.
-        Removes connected components (objects) whose area (2D) or volume (3D)
-        is smaller than or equal to min_size.
+        Removes labels whose pixel count (2D) or voxel count (3D) is smaller
+        than or equal to min_size.
 
         When the batch widget supplies a TIFF/Zarr source path and an output
         folder, the stack is streamed plane by plane and the written path is
@@ -833,6 +833,30 @@ if SKIMAGE_AVAILABLE:
         np.ndarray or str
             Label image with small objects removed, or the path written when
             streaming from disk.
+
+        Notes
+        -----
+        1. **Count.** Count the pixels/voxels of every label ID: in a 2D
+           image, in a whole 3D volume, and in 4D or 5D data in each 3D
+           volume (each timepoint/channel) separately.
+        2. **Remove.** Labels with ``min_size`` pixels/voxels **or fewer**
+           are set to 0: with ``min_size = 100``, a label of exactly 100
+           voxels is removed. All other labels keep their ID and pixels, and
+           IDs are not renumbered.
+
+        Things to check:
+
+        - **Sizes are per label ID, not per connected region.** Two separate
+          pieces with the same ID count together. A binary mask (0/255) is a
+          single label, so it is either kept whole or removed whole; run
+          **Binary to Labels** first to size each object.
+        - **No dimension order.** A 3D file is always counted as one volume.
+          For a 2D time series (TYX), a label is counted over all frames
+          together: a tracked object whose ID is the same in every frame is
+          kept if its total size over time exceeds ``min_size``.
+        - **Merge Small Labels to Neighbors** merges small labels into the
+          object they touch instead of removing them, and counts a label as
+          small only below ``min_size``, not at it.
         """
         # --- Streaming path: never materialise the stack ------------------
         if _source_filepath and _output_folder and _output_suffix:
@@ -1010,6 +1034,29 @@ if SKIMAGE_AVAILABLE:
         Returns:
             Instance segmentation with unique labels for each connected component
             (labels restart per timepoint/channel when processed independently)
+
+        Notes
+        -----
+        1. **Separate the classes.** Each non-zero value of the mask is a
+           class (with a binary mask, there is one class).
+        2. **Find the objects.** Within each class, every connected region
+           becomes one object. Pixels touching only at a corner are
+           connected (8-connectivity in 2D, 26-connectivity in 3D). Regions
+           of different classes stay separate even where they touch.
+        3. **Number them.** The objects of the lowest class value get IDs 1
+           to *n*, the next class continues at *n + 1*, and so on, so every
+           ID is unique. The output is a 32-bit label image; it doesn't
+           record which class an object came from.
+
+        **Dimensions:** Z is kept together with Y and X, so an object that
+        spans several Z slices gets one ID. Each timepoint and channel is
+        labeled separately, and IDs restart at 1 in each: the same ID in two
+        timepoints is not the same object. For 3D and larger images, set the
+        dimension order (``Auto`` gives an error), because ``ZYX`` and
+        ``TYX`` give different results.
+
+        This finds the same objects as **Binary to Labels**; only the
+        numbering order differs.
         """
         # Blocks are only ever read, so iterate the input directly instead of
         # allocating a full-size copy of it first.
@@ -1076,6 +1123,25 @@ def binary_to_labels(
     Returns:
         Label image with unique labels per connected component
         (labels restart per timepoint/channel when processed independently)
+
+    Notes
+    -----
+    Every connected region of non-zero pixels/voxels becomes one label.
+    Pixels touching only at a corner are connected (8-connectivity in 2D,
+    26-connectivity in 3D), so objects that touch diagonally get the same
+    label. Labels are numbered from 1 in scan order. The output is a 32-bit
+    label image.
+
+    **Dimensions:** Z is kept together with Y and X, so an object that spans
+    several Z slices gets one label. Each timepoint and channel is labeled
+    separately, and labels restart at 1 in each: the same label in two
+    timepoints is not the same object. For 3D and larger images, set the
+    dimension order (``Auto`` gives an error), because ``ZYX`` and ``TYX``
+    give different results.
+
+    The input doesn't have to be strictly binary: regions of different
+    values stay separate even where they touch, so this finds the same
+    objects as **Semantic to Instance Segmentation**.
     """
     # No copy: blocks are only read, and measure.label does not modify its
     # input, so copying the whole stack just to discard it doubled peak memory.

@@ -27,6 +27,7 @@ import io
 import os
 import re
 import sys
+import textwrap
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -79,6 +80,7 @@ class ProcessingFunctionInfo:
     source_file: Path
     source_line: int | None
     func: Callable = field(repr=False, compare=False)
+    how_it_works: str = ""
 
     def __str__(self) -> str:
         lines = [self.name, "=" * len(self.name), self.description, ""]
@@ -104,6 +106,12 @@ class ProcessingFunctionInfo:
                 "  Dimension order is also set in the batch widget: "
                 + ", ".join(_dimension_order_options())
             )
+        if self.how_it_works:
+            lines += ["", "How it works:"]
+            lines += [
+                f"  {line}" if line else ""
+                for line in self.how_it_works.splitlines()
+            ]
         return "\n".join(lines)
 
 
@@ -133,6 +141,41 @@ def _load_registry() -> dict:
 
     with BatchProcessingRegistry._lock:
         return dict(BatchProcessingRegistry._processing_functions)
+
+
+_UNDERLINE = re.compile(r"^\s*-{3,}\s*$")
+
+
+def _notes_section(doc: str | None) -> str:
+    """The body of a numpy-style docstring's ``Notes`` section, or ''.
+
+    The section starts at a ``Notes`` line underlined with dashes, and runs
+    to the next underlined section header or the end of the docstring. Its
+    line breaks and indentation are kept, so Markdown lists in it survive.
+    """
+    lines = (doc or "").splitlines()
+
+    def is_header(i: int) -> bool:
+        return (
+            i + 1 < len(lines)
+            and lines[i].strip() != ""
+            and _UNDERLINE.match(lines[i + 1]) is not None
+        )
+
+    start = next(
+        (
+            i + 2
+            for i in range(len(lines))
+            if lines[i].strip() == "Notes" and is_header(i)
+        ),
+        None,
+    )
+    if start is None:
+        return ""
+    end = next(
+        (i for i in range(start, len(lines)) if is_header(i)), len(lines)
+    )
+    return textwrap.dedent("\n".join(lines[start:end])).strip()
 
 
 def _type_name(t: Any) -> str:
@@ -176,6 +219,7 @@ def _info(name: str, entry: dict) -> ProcessingFunctionInfo:
         source_file=source_file,
         source_line=source_line,
         func=func,
+        how_it_works=_notes_section(inspect.getdoc(target)),
     )
 
 
@@ -310,6 +354,9 @@ def render_markdown(page_path: Path = DEFAULT_REFERENCE_PATH) -> str:
                     "metadata when there is any."
                 ),
             ]
+
+        if i.how_it_works:
+            out += ["", "#### How it works", "", i.how_it_works]
 
     return "\n".join(out) + "\n"
 

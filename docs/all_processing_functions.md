@@ -16,10 +16,10 @@ Functions are grouped by category, and each function name links to its source co
 | **[Mirror Labels](../src/napari_tmidas/processing_functions/basic.py)** | `_mirrored` | Mirror labels at the slice with the largest area along a chosen axis |
 | **[Intersect Label Images](../src/napari_tmidas/processing_functions/basic.py)** | `_intersected` | Voxel-wise intersection of paired label images identified by suffix |
 | **[Keep Slice Range by Area](../src/napari_tmidas/processing_functions/basic.py)** | `_area_range` | Zero out content outside the min/max non-zero area slice range |
-| **[Remove Small Labels](../src/napari_tmidas/processing_functions/skimage_filters.py)** | `_rm_small` | Remove connected components smaller than a pixel/voxel count threshold |
+| **[Remove Small Labels](../src/napari_tmidas/processing_functions/skimage_filters.py)** | `_rm_small` | Remove labels with at most a given number of pixels/voxels (sizes counted per label ID) |
 | **[Merge Small Labels to Neighbors](../src/napari_tmidas/processing_functions/merge_small_labels.py)** | `_merged` | Merge labels below a size threshold into the touching neighbor they share the longest border with; fragments touching only each other are kept if together they reach the threshold. See [merge_small_labels.md](merge_small_labels.md) |
 | **[Semantic to Instance Segmentation](../src/napari_tmidas/processing_functions/skimage_filters.py)** | `_instance` | Convert a semantic mask to instance labels via connected components |
-| **[Resize Labels (Nearest, SciPy)](../src/napari_tmidas/processing_functions/scipy_filters.py)** | `_scaled` | Isotropic resize of a label image using nearest-neighbor interpolation |
+| **[Resize Labels (Nearest, SciPy)](../src/napari_tmidas/processing_functions/scipy_filters.py)** | `_scaled` | Scale the objects of a label image about the image centre (nearest-neighbor); the image keeps its size |
 | **[Subdivide Labels into 3 Layers](../src/napari_tmidas/processing_functions/scipy_filters.py)** | `_layers` | Split each label object into 3 concentric layers with unique IDs |
 | **[RGB to Labels](../src/napari_tmidas/processing_functions/basic.py)** | `_labels` | Convert an RGB image to a label image using a fixed color map |
 
