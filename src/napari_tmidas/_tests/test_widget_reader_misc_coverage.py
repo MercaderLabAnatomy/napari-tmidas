@@ -156,11 +156,16 @@ class TestPackageSurface:
         try:
             importlib.reload(napari_tmidas)
             assert napari_tmidas.__version__ == "unknown"
+            # describe/list_processing_functions are not optional: they are
+            # imported on first use, not guarded at import time.
+            always = {"describe", "list_processing_functions"}
             missing = {
                 name: getattr(napari_tmidas, name)
                 for name in napari_tmidas.__all__
+                if name not in always
             }
             assert set(missing.values()) == {None}, missing
+            assert all(callable(getattr(napari_tmidas, n)) for n in always)
         finally:
             for full, module in saved.items():
                 if module is None:

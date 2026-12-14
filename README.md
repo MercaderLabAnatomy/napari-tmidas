@@ -98,6 +98,7 @@ Then find napari-tmidas in the **Plugins** menu. [Watch video tutorials →](htt
 
 - **[File Conversion](docs/file_conversion.md)** - Multi-format microscopy file conversion (LIF, ND2, CZI, NDPI, Acquifer)
 - **[Batch Processing](docs/all_processing_functions.md)** - All 40+ processing functions in one place
+- **[Function Reference](docs/processing_functions_reference.md)** - Every processing function's parameters, defaults and source code, generated from the code. In Python: `napari_tmidas.describe("<function name>")`
 - **[Frame Removal](docs/frame_removal.md)** - Interactive human-in-the-loop frame removal from time series
 - **[Label-Based Cropping](docs/label_based_cropping.md)** - Interactive ROI extraction with label expansion
 - **[Quality Control](docs/grid_view_overlay.md)** - Visual QC with grid overlay

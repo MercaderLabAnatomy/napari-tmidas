@@ -921,7 +921,7 @@ def _scale_from_raw_metadata(raw_path: str, movie_shape, tag: str):
         "label_pattern": {
             "type": str,
             "default": "_labels.tif",
-            "description": " ",
+            "description": "Filename ending that marks the label images. The matching raw image is found in the same folder by removing it, e.g. cell_labels.tif -> cell.tif (or .tiff/.zarr).",
         },
     },
 )
