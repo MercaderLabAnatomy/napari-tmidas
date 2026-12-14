@@ -102,6 +102,94 @@ class TestMergeSmallLabels:
         assert 3 not in np.unique(result)
         assert set(np.unique(result[result != 0])).issubset({1, 2})
 
+    def test_longest_border_beats_larger_label(self):
+        """The small label joins the neighbour it shares most border with,
+        even when another touching neighbour is much bigger."""
+        img = np.zeros((60, 60), dtype=np.uint16)
+        img[0:20, 0:50] = 1  # 1000 px, touches the fragment along 2 px
+        img[30:50, 0:10] = 2  # 200 px, touches the fragment along 10 px
+        img[20:29, 0:2] = 3  # fragment: thin column down from label 1 ...
+        img[29, 0:10] = 3  # ... ending in a row along the top of label 2
+
+        result = merge_small_labels(img, min_size=100)
+
+        assert np.all(result[img == 3] == 2)
+
+    def test_above_threshold_neighbour_beats_longer_small_border(self):
+        """A fragment touching both a real object and another fragment joins
+        the real object, even along a shorter border.
+
+        Without the preference, fragment A would follow fragment B into R2.
+        """
+        img = np.zeros((40, 30), dtype=np.uint16)
+        img[0:15, 0:15] = 1  # real object R1, 225 px
+        img[25:40, 0:30] = 4  # real object R2, 450 px
+        img[15:24, 0] = 2  # fragment A, 9 px: 2 px border with R1, 8 with B
+        img[17:25, 1:20] = 3  # fragment B, 152 px: touches A and R2 only
+
+        result = merge_small_labels(img, min_size=200)
+
+        assert np.all(result[img == 2] == 1)
+        assert np.all(result[img == 3] == 4)
+
+    # ------------------------------------------------------------------
+    # Fragments touching only each other
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _assert_one_connected_label(result, expected_px):
+        from scipy.ndimage import label as connected_components
+
+        ids = np.unique(result[result != 0])
+        assert len(ids) == 1, f"expected one label, got {ids.tolist()}"
+        mask = result == ids[0]
+        assert mask.sum() == expected_px
+        assert connected_components(mask)[1] == 1, "label split into pieces"
+
+    @pytest.mark.parametrize("ids", [(4, 9), (9, 4)])
+    def test_touching_fragments_kept_when_together_above_threshold(self, ids):
+        """Two 60 px fragments touching only each other make one 120 px
+        object, which reaches min_size=100 and must be kept whole."""
+        img = np.zeros((30, 30), dtype=np.uint16)
+        img[0:6, 0:10] = ids[0]
+        img[6:12, 0:10] = ids[1]
+
+        result = merge_small_labels(img, min_size=100)
+
+        self._assert_one_connected_label(result, 120)
+
+    def test_three_touching_fragments_merged_into_one_intact_label(self):
+        """60 + 10 + 60 px: used to leave 100 px as two disconnected pieces
+        sharing one ID, with the middle cut out."""
+        img = np.zeros((30, 30), dtype=np.uint16)
+        img[0:6, 0:10] = 1
+        img[6:7, 0:10] = 3
+        img[7:13, 0:10] = 2
+
+        result = merge_small_labels(img, min_size=100)
+
+        self._assert_one_connected_label(result, 130)
+
+    def test_touching_fragments_removed_when_together_below_threshold(self):
+        img = np.zeros((20, 20), dtype=np.uint16)
+        img[0:5, 0:5] = 9  # 25 px
+        img[5:10, 0:5] = 4  # 25 px
+
+        result = merge_small_labels(img, min_size=100)
+
+        assert not result.any()
+
+    def test_chain_of_fragments_ends_up_in_the_object_it_touches(self):
+        img = np.zeros((40, 40), dtype=np.uint16)
+        img[0:20, 0:20] = 5  # 400 px, real object
+        img[20:25, 0:10] = 7  # 50 px fragment touching label 5
+        img[25:30, 0:10] = 6  # 50 px fragment touching only label 7
+
+        result = merge_small_labels(img, min_size=100)
+
+        self._assert_one_connected_label(result, 500)
+        assert result[0, 0] == 5
+
     # ------------------------------------------------------------------
     # 3-D case
     # ------------------------------------------------------------------
