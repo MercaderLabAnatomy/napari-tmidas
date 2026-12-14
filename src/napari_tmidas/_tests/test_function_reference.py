@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from napari_tmidas._registry import BatchProcessingRegistry
 from napari_tmidas.function_reference import (
     DEFAULT_REFERENCE_PATH,
     _anchor,
@@ -23,20 +24,17 @@ MERGE = "Merge Small Labels to Neighbors"
 
 
 @pytest.fixture(scope="module", autouse=True)
-def _complete_registry():
+def _complete_registry(full_registry):
     """Other test modules clear the registry and restore whatever subset was
-    loaded when they started; importing a module again doesn't re-register
-    it. Reload every module, as test_registry does, so all functions are in.
+    loaded when they started. Fill it from the snapshot conftest took before
+    any test ran, and put it back as it was afterwards.
     """
-    import contextlib
-    import io
-
-    from napari_tmidas.processing_functions import (
-        discover_and_load_processing_functions,
-    )
-
-    with contextlib.redirect_stdout(io.StringIO()):
-        discover_and_load_processing_functions(reload=True)
+    registry = BatchProcessingRegistry._processing_functions
+    saved = dict(registry)
+    registry.update(full_registry)
+    yield
+    registry.clear()
+    registry.update(saved)
 
 
 needs_docs = pytest.mark.skipif(
