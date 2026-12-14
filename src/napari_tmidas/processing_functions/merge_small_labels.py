@@ -4,8 +4,11 @@ Processing function to merge small (fragmented) labels into touching neighbors.
 
 Only labels whose voxel count is below a user-defined size threshold are
 merged; large labels are left untouched.  Each small label is reassigned the
-ID of its largest touching neighbor.  If a small label has no touching
-neighbor it is removed (set to 0).
+ID of the touching neighbor it shares the longest border with, preferring
+neighbors that are above the threshold themselves.  Fragments that touch only
+each other are merged into one label, which is kept if it reaches the
+threshold and removed (set to 0) otherwise, as is a small label that touches
+nothing.
 """
 
 import os
@@ -61,13 +64,18 @@ def _merge_single_frame(
 
         # find_objects: one O(N) C-level pass → tight bbox for every label.
         # Replaces per-label np.where(result == sid) which was O(N × K).
+        # Merging below keeps ``bboxes`` and ``sizes`` current, so a label
+        # that absorbed fragments earlier in this pass is judged on what it
+        # is now.  ``is_small`` deliberately stays as it was at the start of
+        # the pass: "prefer a real object" means one that was above the
+        # threshold on its own, not a cluster of fragments that grew.
         bboxes = find_objects(result)
 
         changed = False
         for sid in small_ids.tolist():
             bbox = bboxes[sid - 1]  # find_objects: label k → index k-1
             if bbox is None:
-                continue  # already absorbed during this pass
+                continue  # absorbed or removed earlier in this pass
 
             # Expand bbox by one voxel in every direction, clamped to bounds
             expanded = tuple(
@@ -81,7 +89,13 @@ def _merge_single_frame(
             border_ids = sub[dilated & ~local_mask & (sub != 0)]
 
             if border_ids.size == 0:
+                if sizes[sid] >= min_size:
+                    # Fragments touching only each other, merged earlier in
+                    # this pass into one object that reaches the threshold.
+                    continue
                 result[expanded][local_mask] = 0
+                bboxes[sid - 1] = None
+                sizes[sid] = 0
                 changed = True
                 continue
 
@@ -90,8 +104,22 @@ def _merge_single_frame(
             candidates = large_border if large_border.size > 0 else border_ids
 
             unique_n, contact_counts = np.unique(candidates, return_counts=True)
-            result[expanded][local_mask] = int(unique_n[np.argmax(contact_counts)])
+            target = int(unique_n[np.argmax(contact_counts)])
+            result[expanded][local_mask] = target
             changed = True
+
+            # The target now covers this label's voxels too: grow its bbox
+            # and size, or it is later checked against a stale region and
+            # finds no neighbour there — which deleted part of the merged
+            # object and left the rest as disconnected pieces sharing one ID.
+            tbox = bboxes[target - 1]
+            bboxes[target - 1] = tuple(
+                slice(min(a.start, b.start), max(a.stop, b.stop))
+                for a, b in zip(tbox, bbox)
+            )
+            bboxes[sid - 1] = None
+            sizes[target] += sizes[sid]
+            sizes[sid] = 0
 
         if not changed:
             break
@@ -221,14 +249,14 @@ def _stream_merge_small_labels(
 @BatchProcessingRegistry.register(
     name="Merge Small Labels to Neighbors",
     suffix="_merged",
-    description="Merge fragmented labels smaller than a size threshold into their largest touching neighbor. Labels with no touching neighbor are removed.",
+    description="Merge fragmented labels smaller than a size threshold into the touching neighbor they share the longest border with. Fragments touching only each other are merged and kept if together they reach the threshold; otherwise they are removed.",
     parameters={
         "min_size": {
             "type": int,
             "default": 100,
             "min": 1,
             "max": 10_000_000,
-            "description": "Labels with fewer voxels than this are merged into their largest touching neighbor.",
+            "description": "Labels with fewer voxels than this are merged into the touching neighbor they share the longest border with.",
         },
     },
 )
@@ -240,7 +268,7 @@ def merge_small_labels(
     _output_folder: str = None,
     _output_suffix: str = None,
 ) -> np.ndarray:
-    """Merge small labels into their largest touching neighbor.
+    """Merge small labels into the touching neighbor they share most border with.
 
     When the batch widget supplies a TIFF/Zarr source path and an output
     folder, the stack is streamed one block at a time and the written path is
