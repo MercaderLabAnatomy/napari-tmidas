@@ -98,6 +98,25 @@ Convert binary images to label images (connected components). Supports dimension
 
 The batch widget also asks for the **dimension order** (`Auto`, `YX`, `CYX`, `TYX`, `ZYX`, `CZYX`, `TCYX`, `TZYX`, `ZCYX`, `TZCYX`, `TCZYX`); it is preset from the file's axes metadata when there is any.
 
+#### How it works
+
+Every connected region of non-zero pixels/voxels becomes one label.
+Pixels touching only at a corner are connected (8-connectivity in 2D,
+26-connectivity in 3D), so objects that touch diagonally get the same
+label. Labels are numbered from 1 in scan order. The output is a 32-bit
+label image.
+
+**Dimensions:** Z is kept together with Y and X, so an object that spans
+several Z slices gets one label. Each timepoint and channel is labeled
+separately, and labels restart at 1 in each: the same label in two
+timepoints is not the same object. For 3D and larger images, set the
+dimension order (``Auto`` gives an error), because ``ZYX`` and ``TYX``
+give different results.
+
+The input doesn't have to be strictly binary: regions of different
+values stay separate even where they touch, so this finds the same
+objects as **Semantic to Instance Segmentation**.
+
 ---
 
 ### CAREamics Denoise (N2V/CARE)
@@ -173,6 +192,15 @@ Apply Contrast Limited Adaptive Histogram Equalization (CLAHE) to enhance local 
 | `kernel_size` | int | `0` |  | Size of the local region (0 = auto-calculate based on image size). For small features use smaller values (e.g., 32), for large features use larger values (e.g., 128) |
 | `max_workers` | int | `1` | 1 to 16 | Maximum number of parallel workers for in-memory inputs (default: 1). Higher values use more memory but are faster. Range: 1-16. Ignored for Zarr and large TIFF inputs, which stream one block at a time to bound the ~28x float64 inflation of adaptive equalization. |
 | `channel` | str | `'all'` |  | Select which channel to process (automatically detected from multichannel images) |
+
+#### How it works
+
+For large multi-dimensional datasets (TZYX), processing is parallelized across
+the first dimension to utilize multiple CPU cores effectively. The max_workers
+parameter controls memory usage vs speed tradeoff.
+
+For Dask arrays from Zarr files, uses map_blocks for efficient chunk-wise processing
+without loading the entire array into memory.
 
 ---
 
@@ -267,6 +295,17 @@ Keep only the specified label ID, set all other labels to background (0)
 |---|---|---|---|---|
 | `label_id` | int | `1` | >= 1 | Label ID to keep (all others become background) |
 
+#### How it works
+
+Pixels/voxels whose value is ``label_id`` keep it; everything else
+becomes 0. The data type and shape stay the same. Each pixel is checked
+on its own, so the dimension order doesn't matter, and in a time series
+the label is kept in every timepoint: with tracked labels, whose ID stays
+the same over time, this extracts one track.
+
+If no pixel has the ID, the output is empty (all 0) and is still saved.
+Hover over an object in napari to see its ID.
+
 ---
 
 ### Filter Labels by Intensity (K-medoids)
@@ -328,6 +367,14 @@ Create grid view of intensity images with optional colored label overlay for sel
 |---|---|---|---|---|
 | `label_suffix` | str | `'_labels.tif'` |  | Example: _labels.tif. Leave empty for intensity-only grid. |
 
+#### How it works
+
+- Intensity is shown in grayscale
+- When labels are used: each label gets a unique color with 60% opacity
+- Images are automatically normalized for display
+- Grid columns are automatically determined based on number of images
+- Only processes files selected by user's suffix filter in batch processing
+
 ---
 
 ### Intersect Label Images
@@ -342,6 +389,31 @@ Compute the voxel-wise intersection of paired label images identified by suffix
 | `primary_suffix` | str | `'_a.tif'` |  | Suffix (including extension) of the primary label image |
 | `secondary_suffix` | str | `'_b.tif'` |  | Suffix (including extension) of the paired label image |
 
+#### How it works
+
+Works on pairs of label files in the same folder that share a base name,
+e.g. ``cell01_a.tif`` and ``cell01_b.tif`` with the default suffixes.
+The suffixes include the file extension.
+
+1. **Pick the pairs.** Only files ending with ``primary_suffix`` are
+   processed. Files ending with ``secondary_suffix`` are skipped with a
+   warning and give no output. Any other selected file is an error, and
+   so is a primary file whose pair is missing.
+2. **Intersect.** The output keeps the primary image's label IDs where
+   both images are non-zero, and is 0 everywhere else. The secondary
+   image only acts as a mask: its IDs are not used. A primary label that
+   partly overlaps is cut to the overlap; one that doesn't overlap
+   disappears.
+3. **Data type.** The output has the larger of the two data types, e.g.
+   16-bit for an 8-bit and a 16-bit image.
+
+The two images normally have the same shape. If not, axes of size 1 are
+dropped or added to match the number of dimensions. If the shapes still
+differ, the secondary image is shifted so that the centre of its
+non-zero content lies on the centre of the primary's, then cropped or
+padded to the primary's shape. Check the result in that case: centring
+the content is not image registration.
+
 ---
 
 ### Invert Binary Labels
@@ -352,6 +424,16 @@ Invert a binary label image (non-zero becomes 0, zero becomes 255)
 **Source:** [`basic.py`](../src/napari_tmidas/processing_functions/basic.py), `invert_binary_labels()`
 
 No parameters.
+
+#### How it works
+
+Background (0) becomes 255 and every non-zero pixel/voxel becomes 0,
+whatever its value. The output is 8-bit, with the input's shape. Each
+pixel is converted on its own, so the dimension order doesn't matter.
+
+On a label image this gives the space between the objects as one mask.
+The label IDs are lost: inverting twice gives the mask that **Labels to
+Binary** makes, not the original labels.
 
 ---
 
@@ -379,6 +461,33 @@ Zero out label content outside the min/max area slice range (preserves image sha
 |---|---|---|---|---|
 | `axis` | int | `0` |  | Axis index representing the slice dimension (negative values count from the end) |
 
+#### How it works
+
+1. **Measure.** Count the non-zero pixels in each slice along ``axis``
+   (0 is the first axis, e.g. Z of a ZYX stack). Empty slices have area
+   0.
+2. **Find the range.** Find the slice with the smallest area and the
+   slice with the largest. If several slices share the smallest (or
+   largest) area, the first one counts.
+3. **Trim.** Keep the slices between the two, both included, and set
+   every other slice to 0. The image keeps its shape, so it still lines
+   up with the intensity image.
+
+If all slices have the same area, the image is returned unchanged. The
+input needs at least 3 dimensions.
+
+Which part is kept depends on where the first smallest slice is, so
+check the result. Examples, with the area of each slice:
+
+| Slice areas | Smallest, largest | Slices kept |
+|---|---|---|
+| 0 0 0 1 2 4 2 1 0 0 | slice 0, slice 5 | 0 to 5: the object up to its largest slice |
+| 3 4 6 8 5 2 | slice 5, slice 3 | 3 to 5: from the largest slice on |
+
+When empty slices lie before the object, as in the first example, the
+smallest area is the first empty slice, and the function keeps the
+object from its start up to its largest slice.
+
 ---
 
 ### Label-Based Cropping
@@ -405,6 +514,15 @@ Convert a label image to a binary mask (255 for non-zero, 0 otherwise)
 **Source:** [`basic.py`](../src/napari_tmidas/processing_functions/basic.py), `labels_to_binary()`
 
 No parameters.
+
+#### How it works
+
+Every pixel/voxel with a non-zero label becomes 255 and background (0)
+stays 0. The output is 8-bit, with the input's shape. Each pixel is
+converted on its own, so the dimension order doesn't matter.
+
+All labels become one foreground, so objects that touch can no longer be
+told apart. **Binary to Labels** numbers the connected regions again.
 
 ---
 
@@ -490,6 +608,34 @@ Merge fragmented labels smaller than a size threshold into the touching neighbor
 
 The batch widget also asks for the **dimension order** (`Auto`, `YX`, `CYX`, `TYX`, `ZYX`, `CZYX`, `TCYX`, `TZYX`, `ZCYX`, `TZCYX`, `TCZYX`); it is preset from the file's axes metadata when there is any.
 
+#### How it works
+
+Each 2D image or 3D volume is processed on its own:
+
+1. **Count.** Count the pixels/voxels of every label. Labels with fewer
+   than ``min_size`` are *small*.
+2. **Find neighbors.** For each small label, collect the labels it
+   touches, including diagonally (8-connectivity in 2D, 26-connectivity
+   in 3D). Background is not a neighbor.
+3. **Merge or remove.** A small label that touches nothing is removed
+   (set to 0). Otherwise it takes the ID of the neighbor it shares the
+   **longest border** with, not the biggest neighbor. Neighbors at or
+   above ``min_size`` always win over small ones, so a fragment joins a
+   real object whenever it touches one.
+4. **Repeat** until no small labels are left.
+
+Small labels that touch only each other are merged into one label,
+which is kept if together they reach ``min_size`` and removed
+otherwise. Labels at or above ``min_size`` keep their ID and pixels, and
+two of them are never merged. IDs are not renumbered.
+
+Set ``min_size`` below the size of your smallest real object and above
+the size of typical fragments. A 3D file is read as one volume unless
+the dimension order is ``TYX``; nothing is merged across time.
+
+Details and examples:
+https://github.com/MercaderLabAnatomy/napari-tmidas/blob/main/docs/merge_small_labels.md
+
 ---
 
 ### Merge Timepoints
@@ -521,6 +667,28 @@ Mirror labels at their largest slice area along an axis, keeping original image 
 | Parameter | Type | Default | Allowed values | Description |
 |---|---|---|---|---|
 | `axis` | int | `0` |  | Axis along which to mirror the labels |
+
+#### How it works
+
+1. **Find the mirror plane.** Count the non-zero pixels in each slice
+   along ``axis`` (0 is the first axis, e.g. Z of a ZYX stack, but T of
+   a TZYX stack). The slice with the most is the mirror plane; if
+   several share the maximum, the first one.
+2. **Reflect.** Output slice *i* is input slice *2k - i*, where *k* is
+   the mirror plane, so the stack is flipped about slice *k*, which
+   stays in place. Output slices whose reflection falls outside the
+   stack are empty.
+3. **Offset the IDs.** Every label is increased by the largest label ID
+   in the input (with largest ID 3, label 1 becomes 4), so the mirrored
+   labels don't clash with the original ones.
+
+The output contains only the reflected labels, not the original ones,
+and keeps the input's shape. An image without labels is returned
+unchanged.
+
+The offset is added in the input's data type: with 8-bit labels, IDs
+above 255 wrap around (200 + 200 gives 144). Use 16-bit or 32-bit labels
+if twice the largest ID doesn't fit in 255.
 
 ---
 
@@ -602,7 +770,31 @@ Remove small labels from label images. Streams TIFF/Zarr stacks plane by plane, 
 
 | Parameter | Type | Default | Allowed values | Description |
 |---|---|---|---|---|
-| `min_size` | int | `100` | 1 to 100000 | Remove labels smaller than: |
+| `min_size` | int | `100` | 1 to 100000 | Labels with this many pixels/voxels or fewer are removed |
+
+#### How it works
+
+1. **Count.** Count the pixels/voxels of every label ID: in a 2D
+   image, in a whole 3D volume, and in 4D or 5D data in each 3D
+   volume (each timepoint/channel) separately.
+2. **Remove.** Labels with ``min_size`` pixels/voxels **or fewer**
+   are set to 0: with ``min_size = 100``, a label of exactly 100
+   voxels is removed. All other labels keep their ID and pixels, and
+   IDs are not renumbered.
+
+Things to check:
+
+- **Sizes are per label ID, not per connected region.** Two separate
+  pieces with the same ID count together. A binary mask (0/255) is a
+  single label, so it is either kept whole or removed whole; run
+  **Binary to Labels** first to size each object.
+- **No dimension order.** A 3D file is always counted as one volume.
+  For a 2D time series (TYX), a label is counted over all frames
+  together: a tracked object whose ID is the same in every frame is
+  kept if its total size over time exceeds ``min_size``.
+- **Merge Small Labels to Neighbors** merges small labels into the
+  object they touch instead of removing them, and counts a label as
+  small only below ``min_size``, not at it.
 
 ---
 
@@ -624,7 +816,7 @@ The batch widget also asks for the **dimension order** (`Auto`, `YX`, `CYX`, `TY
 
 ### Resize Labels (Nearest, SciPy)
 
-Resize a label mask or label image by a scale factor using nearest-neighbor interpolation (scipy.ndimage.zoom, grid_mode=True) to preserve label integrity without shifting position.
+Scale a label mask or label image about the image centre by a factor, with nearest-neighbor interpolation so label values are preserved. The image keeps its size.
 
 **Output suffix:** `_scaled`  
 **Source:** [`scipy_filters.py`](../src/napari_tmidas/processing_functions/scipy_filters.py), `resize_labels()`
@@ -634,6 +826,32 @@ Resize a label mask or label image by a scale factor using nearest-neighbor inte
 | `scale_factor` | float | `1.0` | 0.01 to 10.0 | Factor by which to resize the label image (e.g., 0.8 for 80% size, 1.2 for 120% size). 1.0 means no resizing. |
 
 The batch widget also asks for the **dimension order** (`Auto`, `YX`, `CYX`, `TYX`, `ZYX`, `CZYX`, `TCYX`, `TZYX`, `ZCYX`, `TZCYX`, `TCZYX`); it is preset from the file's axes metadata when there is any.
+
+#### How it works
+
+1. **Split.** Each 2D image or 3D volume is scaled on its own: every
+   timepoint and channel separately. For 3D and larger images, set
+   the dimension order (``Auto`` gives an error), so that time is not
+   scaled like Z.
+2. **Scale.** Z, Y and X are all scaled by ``scale_factor``, counted
+   in pixels/voxels: with anisotropic voxels, the object is scaled
+   by the same number of voxels per axis, not the same distance in
+   µm. Nearest-neighbor interpolation gives every new pixel the label
+   of the nearest original pixel, so labels never blend and no new
+   IDs appear. Shrinking can remove thin parts and small objects
+   completely.
+3. **Keep the size.** The image keeps its shape: a shrunken result
+   is placed in the centre and padded with 0, an enlarged one is
+   cropped to its central part.
+
+**Objects move unless they are at the centre.** The scaling is about
+the centre of the image, not each object's centre, like zooming the
+whole image. Shrinking moves objects towards the image centre, and
+enlarging moves them outwards, so objects near the border leave the
+image. In a 40 x 40 image with ``scale_factor = 0.5``, an object at
+rows and columns 2 to 9 ends up at 11 to 14. The labels therefore
+stay aligned with the intensity image only if that is scaled about
+its centre by the same factor.
 
 ---
 
@@ -664,6 +882,23 @@ Convert RGB images to label images using a color map
 | `green_label` | int | `2` | 0 to 255 | Label value for green objects |
 | `red_label` | int | `3` | 0 to 255 | Label value for red objects |
 
+#### How it works
+
+Only three exact colours are recognised. Every pixel whose colour is
+exactly pure blue (0, 0, 255), pure green (0, 255, 0) or pure red
+(255, 0, 0) gets that colour's label value. Every other pixel becomes 0,
+including darker or lighter shades, mixed colours such as yellow, white,
+and the blended pixels at antialiased edges.
+
+The last axis must hold the three colour values (RGB); RGBA images are
+rejected. The output is a 32-bit label image with the colour axis
+removed.
+
+This gives one value per colour, not one per object: all blue objects
+share the blue label value. **Semantic to Instance Segmentation** then
+numbers each object. Set a colour's label value to 0 to ignore that
+colour; giving two colours the same value merges them.
+
 ---
 
 ### Rolling Ball Background Subtraction
@@ -692,6 +927,29 @@ Convert semantic segmentation masks to instance segmentation labels using connec
 | `channel` | str | `'all'` |  | Select which channel to process (automatically detected from multichannel images) |
 
 The batch widget also asks for the **dimension order** (`Auto`, `YX`, `CYX`, `TYX`, `ZYX`, `CZYX`, `TCYX`, `TZYX`, `ZCYX`, `TZCYX`, `TCZYX`); it is preset from the file's axes metadata when there is any.
+
+#### How it works
+
+1. **Separate the classes.** Each non-zero value of the mask is a
+   class (with a binary mask, there is one class).
+2. **Find the objects.** Within each class, every connected region
+   becomes one object. Pixels touching only at a corner are
+   connected (8-connectivity in 2D, 26-connectivity in 3D). Regions
+   of different classes stay separate even where they touch.
+3. **Number them.** The objects of the lowest class value get IDs 1
+   to *n*, the next class continues at *n + 1*, and so on, so every
+   ID is unique. The output is a 32-bit label image; it doesn't
+   record which class an object came from.
+
+**Dimensions:** Z is kept together with Y and X, so an object that
+spans several Z slices gets one ID. Each timepoint and channel is
+labeled separately, and IDs restart at 1 in each: the same ID in two
+timepoints is not the same object. For 3D and larger images, set the
+dimension order (``Auto`` gives an error), because ``ZYX`` and
+``TYX`` give different results.
+
+This finds the same objects as **Binary to Labels**; only the
+numbering order differs.
 
 ---
 
@@ -770,6 +1028,45 @@ Subdivide each labeled object into 3 concentric layers and return a single label
 | `cut_axis` | int | `0` | 0 to 2 | For half-bodies: which axis the object is cut along (0=Z, 1=Y, 2=X). Only the cut axis will be scaled 2x, not all dimensions. |
 
 The batch widget also asks for the **dimension order** (`Auto`, `YX`, `CYX`, `TYX`, `ZYX`, `CZYX`, `TCYX`, `TZYX`, `ZCYX`, `TZCYX`, `TCZYX`); it is preset from the file's axes metadata when there is any.
+
+#### How it works
+
+1. **Shrink.** Make two copies of the label image, shrunk to 67% and
+   33% of its size about the image centre, as **Resize Labels**
+   does.
+2. **Layer.** The 33% copy is the core, the 67% copy minus the core
+   is the middle layer, and the original object minus the 67% copy
+   is the outer layer.
+3. **Number.** Object *n* becomes *n* (core), *n + max* (middle)
+   and *n + 2 max* (outer), where *max* is the largest label ID in
+   the whole file. With *max* = 10, object 3 becomes 3, 13 and 23.
+   Because *max* is taken from the whole file, a tracked object gets
+   the same layer IDs in every timepoint. The data type is widened if
+   *3 max* doesn't fit.
+
+For a round object at the centre of the image, the layer boundaries
+lie at 1/3 and 2/3 of its radius, giving three layers of about equal
+thickness.
+
+**Only for an object at the centre of the image.** The copies are
+shrunk about the image centre, not each object's centre. For an
+object away from the centre, the core and middle layer shift
+towards the image centre and can lie partly or entirely outside the
+object: in a 60 x 60 image, the core of a disc centred at (10, 10)
+lands outside the disc. Crop the image around a single object first,
+e.g. a spheroid or organoid.
+
+**Half bodies** (``is_half_body``): for an object cut in half, such
+as a half-spheroid imaged up to its cut surface. Along ``cut_axis``
+(0 = Z, 1 = Y, 2 = X of a ZYX volume), the image is cropped to the
+object's extent and mirrored at the end with the larger area, which
+is taken to be the cut surface. The layers are computed for the
+completed body, and the original half is kept, so the cut surface
+shows all three layers.
+
+**Dimensions:** each 2D image or 3D volume (every timepoint and
+channel) is layered separately. For 3D and larger images, set the
+dimension order (``Auto`` gives an error).
 
 ---
 

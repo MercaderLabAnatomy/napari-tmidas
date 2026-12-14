@@ -12,6 +12,7 @@ from napari_tmidas.function_reference import (
     DEFAULT_REFERENCE_PATH,
     _anchor,
     _load_registry,
+    _notes_section,
     describe,
     list_processing_functions,
     main,
@@ -35,6 +36,137 @@ def _complete_registry(full_registry):
     yield
     registry.clear()
     registry.update(saved)
+
+
+def _documented(image, size: int = 3):
+    """Fake processing function with a Notes section.
+
+    Parameters
+    ----------
+    size : int
+        Size.
+
+    Notes
+    -----
+    Steps:
+
+    1. First step.
+       Its second line.
+    2. Second step:
+
+       - a nested point
+
+    Returns
+    -------
+    np.ndarray
+        The image.
+    """
+    return image
+
+
+DOCUMENTED = "Documented Test Function"
+
+
+@pytest.fixture
+def documented_function():
+    """_documented, registered for the duration of one test."""
+    registry = BatchProcessingRegistry._processing_functions
+    registry[DOCUMENTED] = {
+        "func": _documented,
+        "description": "A test function",
+        "suffix": "_doc",
+        "parameters": {
+            "size": {"type": int, "default": 3, "description": "Size"}
+        },
+    }
+    yield
+    registry.pop(DOCUMENTED, None)
+
+
+DOCUMENTED_NOTES = """Steps:
+
+1. First step.
+   Its second line.
+2. Second step:
+
+   - a nested point"""
+
+
+class TestNotesSection:
+    def test_without_notes(self):
+        assert _notes_section(None) == ""
+        assert _notes_section("Summary.\n\nNotes are mentioned here.") == ""
+        assert _notes_section("Summary.\n\nNotes\nnot underlined") == ""
+
+    def test_notes_at_the_end(self):
+        doc = "Summary.\n\nNotes\n-----\nFirst line.\n\n- a point\n"
+        assert _notes_section(doc) == "First line.\n\n- a point"
+
+    def test_notes_followed_by_another_section(self):
+        import inspect
+
+        assert _notes_section(inspect.getdoc(_documented)) == (
+            DOCUMENTED_NOTES
+        )
+
+    def test_indented_docstring(self):
+        """A raw __doc__ is indented; the section is dedented."""
+        doc = "Summary.\n\n    Notes\n    -----\n    One.\n      Two.\n"
+        assert _notes_section(doc) == "One.\n  Two."
+
+    def test_describe_exposes_it(self, documented_function):
+        info = describe(DOCUMENTED)
+        assert info.how_it_works == DOCUMENTED_NOTES
+        text = str(info)
+        assert "How it works:\n  Steps:\n\n  1. First step." in text
+        assert text.endswith("     - a nested point")
+
+    def test_rendered_under_its_own_heading(self, documented_function):
+        page = render_markdown()
+        section = page.split(f"### {DOCUMENTED}\n", 1)[1].split("\n---\n")[0]
+        table = section.index("| `size` |")
+        heading = section.index("#### How it works\n\n" + DOCUMENTED_NOTES)
+        assert table < heading
+
+    def test_function_without_notes_has_no_heading(self, monkeypatch):
+        def undocumented(image):
+            """Summary only."""
+            return image
+
+        name = "Undocumented Test Function"
+        monkeypatch.setitem(
+            BatchProcessingRegistry._processing_functions,
+            name,
+            {"func": undocumented, "suffix": "_u", "parameters": {}},
+        )
+        assert describe(name).how_it_works == ""
+        assert "How it works" not in str(describe(name))
+        page = render_markdown()
+        section = page.split(f"### {name}\n", 1)[1].split("\n---\n")[0]
+        assert "How it works" not in section
+
+    # Categories of docs/all_processing_functions.md whose functions all
+    # explain how they work. Once every category is here, this becomes a
+    # check over all registered functions.
+    DOCUMENTED_CATEGORIES = ("Label Image Operations",)
+
+    @pytest.mark.skipif(
+        not OVERVIEW.exists(), reason="docs/ is only there in a checkout"
+    )
+    def test_documented_categories_have_notes(self):
+        text = OVERVIEW.read_text(encoding="utf-8")
+        names = []
+        for category in self.DOCUMENTED_CATEGORIES:
+            section = text.split(f"## {category}\n", 1)[1].split("\n## ")[0]
+            names += re.findall(r"^\| \*\*\[(.+?)\]", section, re.M)
+        assert len(names) >= 13
+        missing = [n for n in names if not describe(n).how_it_works]
+        assert not missing
+
+    def test_merge_small_labels_links_to_its_guide(self):
+        notes = describe(MERGE).how_it_works
+        assert "longest border" in notes
+        assert notes.rstrip().endswith("docs/merge_small_labels.md")
 
 
 needs_docs = pytest.mark.skipif(

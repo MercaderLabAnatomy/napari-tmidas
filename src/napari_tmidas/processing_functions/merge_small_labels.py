@@ -274,6 +274,34 @@ def merge_small_labels(
     folder, the stack is streamed one block at a time and the written path is
     returned (``skip_load`` keeps the worker from loading it densely).
     Otherwise the in-memory array path below is used unchanged.
+
+    Notes
+    -----
+    Each 2D image or 3D volume is processed on its own:
+
+    1. **Count.** Count the pixels/voxels of every label. Labels with fewer
+       than ``min_size`` are *small*.
+    2. **Find neighbors.** For each small label, collect the labels it
+       touches, including diagonally (8-connectivity in 2D, 26-connectivity
+       in 3D). Background is not a neighbor.
+    3. **Merge or remove.** A small label that touches nothing is removed
+       (set to 0). Otherwise it takes the ID of the neighbor it shares the
+       **longest border** with, not the biggest neighbor. Neighbors at or
+       above ``min_size`` always win over small ones, so a fragment joins a
+       real object whenever it touches one.
+    4. **Repeat** until no small labels are left.
+
+    Small labels that touch only each other are merged into one label,
+    which is kept if together they reach ``min_size`` and removed
+    otherwise. Labels at or above ``min_size`` keep their ID and pixels, and
+    two of them are never merged. IDs are not renumbered.
+
+    Set ``min_size`` below the size of your smallest real object and above
+    the size of typical fragments. A 3D file is read as one volume unless
+    the dimension order is ``TYX``; nothing is merged across time.
+
+    Details and examples:
+    https://github.com/MercaderLabAnatomy/napari-tmidas/blob/main/docs/merge_small_labels.md
     """
     min_size = int(min_size)
 
