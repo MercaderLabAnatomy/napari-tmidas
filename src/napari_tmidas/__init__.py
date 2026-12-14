@@ -45,6 +45,17 @@ try:
 except ImportError:
     frame_removal_widget = None
 
+
+def __getattr__(name):
+    # Imported on first use: keeps ``import napari_tmidas`` light, and lets
+    # ``python -m napari_tmidas.function_reference`` run without a warning.
+    if name in ("describe", "list_processing_functions"):
+        from . import function_reference
+
+        return getattr(function_reference, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = (
     "napari_get_reader",
     "write_single_image",
@@ -55,4 +66,6 @@ __all__ = (
     "batch_crop_anything_widget",
     "roi_colocalization_analyzer",
     "frame_removal_widget",
+    "describe",
+    "list_processing_functions",
 )

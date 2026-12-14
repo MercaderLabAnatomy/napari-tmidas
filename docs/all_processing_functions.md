@@ -1,7 +1,7 @@
 # All Batch Processing Functions
 
 Complete reference of all functions available in the batch processing widget.
-Functions are grouped by category, and each function name links to its source code. AI-based functions that require deep-learning models or dedicated environments, and functions with more options, link to their own documentation.
+Functions are grouped by category, and each function name links to its source code. For every parameter with its type, default and allowed values, see the [Function Reference](processing_functions_reference.md). AI-based functions that require deep-learning models or dedicated environments, and functions with more options, link to their own documentation.
 
 ---
 
