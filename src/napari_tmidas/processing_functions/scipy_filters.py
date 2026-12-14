@@ -235,7 +235,7 @@ if SCIPY_AVAILABLE:
                 "default": 0,
                 "min": 0,
                 "max": 2,
-                "description": "For half-bodies: which axis the object is cut along (0=Z, 1=Y, 2=X). Only the cut axis will be scaled 2x, not all dimensions.",
+                "description": "For half-bodies: which axis the object is cut along (0=Z, 1=Y, 2=X). The end of each object with the larger area is taken as the cut surface.",
             },
         },
     )
@@ -249,11 +249,11 @@ if SCIPY_AVAILABLE:
         """Subdivide labeled objects into three concentric layers.
 
         Each object is partitioned into inner, middle, and outer shells of
-        approximately equal thickness, per timepoint/channel: only Z, Y and X
-        are scaled.  Object ``n`` becomes ``n`` (core), ``n + max`` (middle)
-        and ``n + 2*max`` (outer), where ``max`` is the largest label in the
-        whole stack -- so a tracked object keeps the same layer IDs in every
-        frame.
+        approximately equal thickness, about its own centre, per
+        timepoint/channel: only Z, Y and X are scaled.  Object ``n`` becomes
+        ``n`` (core), ``n + max`` (middle) and ``n + 2*max`` (outer), where
+        ``max`` is the largest label in the whole stack -- so a tracked
+        object keeps the same layer IDs in every frame.
 
         Parameters
         ----------
@@ -275,12 +275,15 @@ if SCIPY_AVAILABLE:
 
         Notes
         -----
-        1. **Shrink.** Make two copies of the label image, shrunk to 67% and
-           33% of its size about the image centre, as **Resize Labels**
-           does.
-        2. **Layer.** The 33% copy is the core, the 67% copy minus the core
-           is the middle layer, and the original object minus the 67% copy
-           is the outer layer.
+        Each object is layered on its own:
+
+        1. **Shrink.** Shrink the object to 67% and to 33% of its size,
+           about its own centre (its centroid).
+        2. **Layer.** Voxels inside the 33% copy are the core, voxels inside
+           the 67% copy but not the core are the middle layer, and the rest
+           of the object is the outer layer. Only the object's own voxels
+           are layered, so the layers always lie inside it, and objects that
+           touch don't affect each other.
         3. **Number.** Object *n* becomes *n* (core), *n + max* (middle)
            and *n + 2 max* (outer), where *max* is the largest label ID in
            the whole file. With *max* = 10, object 3 becomes 3, 13 and 23.
@@ -288,25 +291,19 @@ if SCIPY_AVAILABLE:
            the same layer IDs in every timepoint. The data type is widened if
            *3 max* doesn't fit.
 
-        For a round object at the centre of the image, the layer boundaries
-        lie at 1/3 and 2/3 of its radius, giving three layers of about equal
-        thickness.
-
-        **Only for an object at the centre of the image.** The copies are
-        shrunk about the image centre, not each object's centre. For an
-        object away from the centre, the core and middle layer shift
-        towards the image centre and can lie partly or entirely outside the
-        object: in a 60 x 60 image, the core of a disc centred at (10, 10)
-        lands outside the disc. Crop the image around a single object first,
-        e.g. a spheroid or organoid.
+        For a round object, the layer boundaries lie at 1/3 and 2/3 of its
+        radius, giving three layers of about equal thickness. For an
+        elongated object, the layers are thicker along its long axis. If the
+        object is not convex (e.g. C-shaped), its centre can lie outside it,
+        and the core and middle layer can then be small or missing.
 
         **Half bodies** (``is_half_body``): for an object cut in half, such
         as a half-spheroid imaged up to its cut surface. Along ``cut_axis``
-        (0 = Z, 1 = Y, 2 = X of a ZYX volume), the image is cropped to the
-        object's extent and mirrored at the end with the larger area, which
-        is taken to be the cut surface. The layers are computed for the
-        completed body, and the original half is kept, so the cut surface
-        shows all three layers.
+        (0 = Z, 1 = Y, 2 = X of a ZYX volume), the end of the object with
+        the larger area is taken to be the cut surface, separately for each
+        object. The object is shrunk about the centre of the cut surface
+        instead of its centroid, as if it were the complete body, so the cut
+        surface shows all three layers.
 
         **Dimensions:** each 2D image or 3D volume (every timepoint and
         channel) is layered separately. For 3D and larger images, set the
@@ -321,7 +318,7 @@ if SCIPY_AVAILABLE:
                 f"cut_axis must be between 0 and {block_ndim - 1}, got {cut_axis}"
             )
 
-        # Bail out before the expensive zooms if there is nothing to do.  On
+        # Bail out before the per-object pass if there is nothing to do.  On
         # a lazy stack this is the one whole-stack pass: the layer-ID offset
         # and result dtype must be the stack's, not each block's.
         lazy = _is_lazy(label_image)
@@ -388,6 +385,12 @@ if SCIPY_AVAILABLE:
         trailing_whole=independent_leading()
     )(_subdivide_label_stack)
 
+    # Boundaries of the three layers, as fractions of the object's size:
+    # for a round object, about equal thickness each.
+    _LAYER_SCALES = (0.33, 0.67)
+    # Object voxels mapped at once, to bound the memory of a huge object.
+    _LAYER_CHUNK = 1 << 20
+
     def _subdivide_label_block(
         label_image: np.ndarray,
         is_half_body: bool,
@@ -400,199 +403,92 @@ if SCIPY_AVAILABLE:
         Every axis of `label_image` is treated as spatial.  `max_label` and
         `result_dtype` come from the whole stack (see the caller).
 
-        Each object is partitioned into inner, middle, and outer shells of approximately
-        equal thickness. The layers are combined into a single label image using
-        non-overlapping ID ranges so they remain distinguishable.
+        Each object is shrunk to 33% and 67% about its own centre, and each
+        of its voxels gets the layer of the smallest shrunk copy containing
+        it: core (``n``), middle (``n + max_label``) or outer
+        (``n + 2 * max_label``).  Only the object's own voxels are labelled,
+        so the layers always lie inside the object and never touch another.
 
         Parameters
         ----------
         label_image : np.ndarray
             Label image where each unique value represents a distinct object.
-        is_half_body : bool, optional
-            If True, treats the object as a half-body (e.g., half-spheroid cut at a plane).
-            Only the specified cut_axis will be scaled by 2x (not all dimensions) to avoid
-            excessive memory usage. The cut surface will then show all three layers
-            (inner, middle, outer) as if it were the interior of a complete object.
-            Default is False.
-        cut_axis : int, optional
-            For half-bodies: specifies which axis the object is cut along (0=Z, 1=Y, 2=X).
-            Only this axis will be scaled 2x to virtually complete the object. For a
-            hemisphere cut horizontally, use axis 0 (Z). Default is 0.
+        is_half_body : bool
+            Treat each object as half of a body, cut along `cut_axis` at the
+            end of the object with the larger area.  The centre along that
+            axis is then the cut surface, so the cut shows all three layers
+            as the interior of the complete body would.
+        cut_axis : int
+            For half-bodies: the axis the object is cut along (0=Z, 1=Y,
+            2=X of a ZYX volume).
 
         Returns
         -------
         numpy.ndarray
             Single label image containing all three layers with unique label IDs.
         """
-        # Define scale factors for the three boundaries
-        # To get equal thickness, we need to think about the "radius" reduction
-        # For 3 equal layers, we want boundaries at 1.0, ~0.67, ~0.33
-        scale_middle = 0.67  # ~67% size
-        scale_inner = 0.33  # ~33% size
-
-        original_shape = np.array(label_image.shape)
-
-        # Store information for mapping back to original coordinates
-        half_body_offset = None
-        cut_at_beginning = None
-
-        # If it's a half-body, we need to virtually "complete" the object first
-        # by mirroring it along the cut axis to create a full object
-        if is_half_body:
-            # Validate cut_axis
-            if cut_axis < 0 or cut_axis >= label_image.ndim:
-                raise ValueError(
-                    f"cut_axis must be between 0 and {label_image.ndim - 1}, got {cut_axis}"
-                )
-
-            # Find bounding box of the object along cut_axis
-            axes_to_sum = tuple(
-                i for i in range(label_image.ndim) if i != cut_axis
-            )
-            projection = np.sum(label_image > 0, axis=axes_to_sum)
-            nonzero_indices = np.where(projection > 0)[0]
-
-            if len(nonzero_indices) == 0:
-                # Empty image
-                return np.zeros_like(label_image)
-
-            # Get bounding box along cut axis
-            bbox_start = nonzero_indices[0]
-            bbox_end = nonzero_indices[-1] + 1
-
-            # Extract just the object portion along cut_axis
-            extract_slices = [slice(None)] * label_image.ndim
-            extract_slices[cut_axis] = slice(bbox_start, bbox_end)
-            object_portion = label_image[tuple(extract_slices)]
-
-            # Determine which end has the cut surface (max area)
-            # by checking areas at both ends of the object portion
-            object_projection = np.sum(object_portion > 0, axis=axes_to_sum)
-            first_slice_area = object_projection[0]
-            last_slice_area = object_projection[-1]
-
-            # Mirror this portion to create a complete object
-            flipped = np.flip(object_portion, axis=cut_axis)
-
-            if first_slice_area >= last_slice_area:
-                # Cut surface is at the beginning, so concatenate [flipped, original]
-                # This places the cut surface (the first slice) in the middle
-                work_image = np.concatenate(
-                    [flipped, object_portion], axis=cut_axis
-                )
-                cut_at_beginning = True
-            else:
-                # Cut surface is at the end, so concatenate [original, flipped]
-                # This places the cut surface (the last slice) in the middle
-                work_image = np.concatenate(
-                    [object_portion, flipped], axis=cut_axis
-                )
-                cut_at_beginning = False
-
-            work_shape = np.array(work_image.shape)
-
-            # Remember the offset for mapping back
-            half_body_offset = bbox_start
-        else:
-            work_image = label_image
-            work_shape = original_shape
-
-        # Helper function to create a scaled version centered in working space
-        def create_scaled_labels(scale_factor):
-            if scale_factor == 1.0:
-                return work_image.copy()
-
-            scaled = ndimage.zoom(
-                work_image,
-                zoom=scale_factor,
-                order=0,  # Preserve label values
-                grid_mode=True,  # Consistent coordinate system
-                mode="grid-constant",
-                cval=0,
-            ).astype(work_image.dtype)
-
-            new_shape = np.array(scaled.shape)
-            result = np.zeros(work_shape, dtype=work_image.dtype)
-
-            # Center the resized objects in the working array
-            offset = ((work_shape - new_shape) / 2).astype(int)
-            slices = tuple(slice(o, o + s) for o, s in zip(offset, new_shape))
-            result[slices] = scaled
-
-            return result
-
-        # Create the two scaled versions.  The outer boundary is `work_image`
-        # itself — copying it into `full_labels` and again into `layer3`, as
-        # well as materialising separate layer1/layer2/layer3 arrays, held
-        # eight full-size arrays at once.  Composing straight into `result`
-        # below needs only work_image + middle + inner + result + one mask.
-        middle_labels = create_scaled_labels(
-            scale_middle
-        )  # Middle boundary (~67%)
-        inner_labels = create_scaled_labels(
-            scale_inner
-        )  # Inner boundary (~33%)
-
-        result = np.zeros(work_shape, dtype=result_dtype)
-
-        # Assign core → middle shell → outer shell, in that order.  Zoom
-        # rounding can leave a voxel claimed by more than one boundary, and
-        # the original built the layers separately and wrote them in this
-        # order, so the outer shell wins those ties.  One reusable boolean
-        # mask is threaded through all three.
-        #
-        # Layer 1 (innermost core): the inner boundary itself
-        mask = inner_labels > 0
-        if mask.any():
-            result[mask] = inner_labels[mask].astype(
-                result_dtype, copy=False
+        if is_half_body and (cut_axis < 0 or cut_axis >= label_image.ndim):
+            raise ValueError(
+                f"cut_axis must be between 0 and {label_image.ndim - 1}, got {cut_axis}"
             )
 
-        # Layer 2 (middle shell): middle boundary minus the inner boundary
-        np.logical_and(middle_labels > 0, inner_labels == 0, out=mask)
-        if mask.any():
-            result[mask] = (
-                middle_labels[mask].astype(result_dtype, copy=False)
-                + max_label
+        labels = label_image
+        if not np.issubdtype(labels.dtype, np.integer):
+            labels = labels.astype(np.int64)
+
+        result = np.zeros(label_image.shape, dtype=result_dtype)
+        for index, box in enumerate(ndimage.find_objects(labels)):
+            if box is None:
+                continue
+            n = index + 1
+            mask = labels[box] == n
+            layer = _object_layers(
+                mask, cut_axis if is_half_body else None
             )
-        del inner_labels
-
-        # Layer 3 (outermost shell): work_image minus the middle boundary
-        np.logical_and(work_image > 0, middle_labels == 0, out=mask)
-        if mask.any():
-            result[mask] = work_image[mask].astype(
-                result_dtype, copy=False
-            ) + (2 * max_label)
-        del middle_labels, mask
-
-        # If half-body mode, extract back the original half and place in original coordinates
-        if is_half_body:
-            # Extract the appropriate half depending on where the cut surface was
-            slices = [slice(None)] * result.ndim
-            mid_point = work_shape[cut_axis] // 2
-
-            if cut_at_beginning:
-                # Cut surface was at the beginning, we concatenated [flipped, original]
-                # So extract the second half to get back the original
-                slices[cut_axis] = slice(mid_point, work_shape[cut_axis])
-            else:
-                # Cut surface was at the end, we concatenated [original, flipped]
-                # So extract the first half to get back the original
-                slices[cut_axis] = slice(0, mid_point)
-
-            result_object = result[tuple(slices)]
-
-            # Place back into original volume at original position
-            final_result = np.zeros(original_shape, dtype=result.dtype)
-            place_slices = [slice(None)] * result.ndim
-            place_slices[cut_axis] = slice(
-                half_body_offset,
-                half_body_offset + result_object.shape[cut_axis],
+            ids = np.array(
+                [n, n + max_label, n + 2 * max_label], dtype=result_dtype
             )
-            final_result[tuple(place_slices)] = result_object
-            result = final_result
-
+            result[box][mask] = ids[layer]
         return result
+
+    def _object_layers(mask: np.ndarray, cut_axis) -> np.ndarray:
+        """Layer (0 core, 1 middle, 2 outer) of each voxel of `mask`, in
+        ``np.nonzero`` order.
+
+        A voxel ``x`` lies in the copy shrunk by ``s`` about the centre
+        ``c`` when the voxel it came from, ``c + (x - c) / s``, is in the
+        object.  The centre is the centroid; for a half body, the cut
+        surface along `cut_axis`.  Scaling about a point on the cut plane
+        keeps every voxel on the object's side of it, so the mirrored half
+        never needs to be built.
+        """
+        coords = np.nonzero(mask)
+        centre = np.array([c.mean() for c in coords])
+        if cut_axis is not None:
+            first = np.take(mask, 0, axis=cut_axis).sum()
+            last = np.take(mask, -1, axis=cut_axis).sum()
+            # The cut surface is the wider end; the plane lies just outside
+            # its slice, where the mirrored half would begin.
+            centre[cut_axis] = (
+                -0.5 if first >= last else mask.shape[cut_axis] - 0.5
+            )
+
+        shape = np.array(mask.shape)
+        layer = np.full(coords[0].size, 2, dtype=np.uint8)
+        for start in range(0, layer.size, _LAYER_CHUNK):
+            stop = start + _LAYER_CHUNK
+            points = np.stack([c[start:stop] for c in coords], axis=1)
+            # Core first, so the core wins where the copies disagree.
+            for value, scale in sorted(
+                enumerate(_LAYER_SCALES), reverse=True
+            ):
+                source = np.floor(centre + (points - centre) / scale + 0.5)
+                source = source.astype(np.intp)
+                inside = np.all((source >= 0) & (source < shape), axis=1)
+                hit = np.zeros(inside.shape, dtype=bool)
+                hit[inside] = mask[tuple(source[inside].T)]
+                layer[start:stop][hit] = value
+        return layer
 
     @BatchProcessingRegistry.register(
         name="Gaussian Blur",

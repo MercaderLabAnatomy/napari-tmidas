@@ -1025,18 +1025,21 @@ Subdivide each labeled object into 3 concentric layers and return a single label
 | Parameter | Type | Default | Allowed values | Description |
 |---|---|---|---|---|
 | `is_half_body` | bool | `False` |  | Enable this if the object is cut in half (e.g., half-spheroid). This will create layers as if it were a full body, so the cut surface shows inner/middle/outer layers. |
-| `cut_axis` | int | `0` | 0 to 2 | For half-bodies: which axis the object is cut along (0=Z, 1=Y, 2=X). Only the cut axis will be scaled 2x, not all dimensions. |
+| `cut_axis` | int | `0` | 0 to 2 | For half-bodies: which axis the object is cut along (0=Z, 1=Y, 2=X). The end of each object with the larger area is taken as the cut surface. |
 
 The batch widget also asks for the **dimension order** (`Auto`, `YX`, `CYX`, `TYX`, `ZYX`, `CZYX`, `TCYX`, `TZYX`, `ZCYX`, `TZCYX`, `TCZYX`); it is preset from the file's axes metadata when there is any.
 
 #### How it works
 
-1. **Shrink.** Make two copies of the label image, shrunk to 67% and
-   33% of its size about the image centre, as **Resize Labels**
-   does.
-2. **Layer.** The 33% copy is the core, the 67% copy minus the core
-   is the middle layer, and the original object minus the 67% copy
-   is the outer layer.
+Each object is layered on its own:
+
+1. **Shrink.** Shrink the object to 67% and to 33% of its size,
+   about its own centre (its centroid).
+2. **Layer.** Voxels inside the 33% copy are the core, voxels inside
+   the 67% copy but not the core are the middle layer, and the rest
+   of the object is the outer layer. Only the object's own voxels
+   are layered, so the layers always lie inside it, and objects that
+   touch don't affect each other.
 3. **Number.** Object *n* becomes *n* (core), *n + max* (middle)
    and *n + 2 max* (outer), where *max* is the largest label ID in
    the whole file. With *max* = 10, object 3 becomes 3, 13 and 23.
@@ -1044,25 +1047,19 @@ The batch widget also asks for the **dimension order** (`Auto`, `YX`, `CYX`, `TY
    the same layer IDs in every timepoint. The data type is widened if
    *3 max* doesn't fit.
 
-For a round object at the centre of the image, the layer boundaries
-lie at 1/3 and 2/3 of its radius, giving three layers of about equal
-thickness.
-
-**Only for an object at the centre of the image.** The copies are
-shrunk about the image centre, not each object's centre. For an
-object away from the centre, the core and middle layer shift
-towards the image centre and can lie partly or entirely outside the
-object: in a 60 x 60 image, the core of a disc centred at (10, 10)
-lands outside the disc. Crop the image around a single object first,
-e.g. a spheroid or organoid.
+For a round object, the layer boundaries lie at 1/3 and 2/3 of its
+radius, giving three layers of about equal thickness. For an
+elongated object, the layers are thicker along its long axis. If the
+object is not convex (e.g. C-shaped), its centre can lie outside it,
+and the core and middle layer can then be small or missing.
 
 **Half bodies** (``is_half_body``): for an object cut in half, such
 as a half-spheroid imaged up to its cut surface. Along ``cut_axis``
-(0 = Z, 1 = Y, 2 = X of a ZYX volume), the image is cropped to the
-object's extent and mirrored at the end with the larger area, which
-is taken to be the cut surface. The layers are computed for the
-completed body, and the original half is kept, so the cut surface
-shows all three layers.
+(0 = Z, 1 = Y, 2 = X of a ZYX volume), the end of the object with
+the larger area is taken to be the cut surface, separately for each
+object. The object is shrunk about the centre of the cut surface
+instead of its centroid, as if it were the complete body, so the cut
+surface shows all three layers.
 
 **Dimensions:** each 2D image or 3D volume (every timepoint and
 channel) is layered separately. For 3D and larger images, set the
