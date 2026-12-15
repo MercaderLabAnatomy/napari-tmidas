@@ -472,3 +472,83 @@ class TestZoomScalesSpatialAxesOnly:
         from napari_tmidas._file_selector import function_uses_dimension_order
 
         assert function_uses_dimension_order(func)
+
+
+def _disc(shape, centre, radius):
+    yy, xx = np.indices(shape)
+    return (yy - centre[0]) ** 2 + (xx - centre[1]) ** 2 < radius**2
+
+
+def _layer_sizes(out, n, top):
+    return [int((out == n + k * top).sum()) for k in range(3)]
+
+
+@pytest.mark.skipif(
+    not scipy_filters.SCIPY_AVAILABLE, reason="SciPy is required"
+)
+class TestSubdivideLayersPerObject:
+    """
+    Each object is layered about its own centre. The copies used to be
+    shrunk about the image centre, so an object away from it got its core
+    and middle layer shifted towards the centre: partly or entirely outside
+    the object, and over any object in between.
+    """
+
+    def test_an_object_away_from_the_centre_is_layered_like_one_at_it(self):
+        centred = np.zeros((60, 60), dtype=np.uint16)
+        centred[_disc(centred.shape, (30, 30), 8)] = 1
+        corner = np.zeros((60, 60), dtype=np.uint16)
+        corner[_disc(corner.shape, (10, 10), 8)] = 1
+
+        out_centred = scipy_filters.subdivide_labels_3layers(centred)
+        out_corner = scipy_filters.subdivide_labels_3layers(corner)
+
+        np.testing.assert_array_equal(out_corner > 0, corner > 0)
+        assert _layer_sizes(out_corner, 1, 1) == _layer_sizes(
+            out_centred, 1, 1
+        )
+        # The core sits at the disc's centre.
+        rows, cols = np.nonzero(out_corner == 1)
+        np.testing.assert_allclose((rows.mean(), cols.mean()), (10, 10))
+
+    def test_every_layer_keeps_its_objects_id(self):
+        """Touching objects of different sizes, and one that isn't convex:
+        every voxel stays in its own object, and only its voxels are
+        layered."""
+        labels = np.zeros((50, 70), dtype=np.uint16)
+        labels[_disc(labels.shape, (25, 18), 14)] = 1
+        labels[_disc(labels.shape, (25, 40), 9)] = 2
+        labels[5:45, 52:66] = 3
+        labels[15:35, 52:60] = 0  # a C shape, open to the left
+
+        out = scipy_filters.subdivide_labels_3layers(labels)
+
+        np.testing.assert_array_equal(out > 0, labels > 0)
+        base = (out.astype(np.int64) - 1) % 3 + 1
+        np.testing.assert_array_equal(base[out > 0], labels[labels > 0])
+        for n in (1, 2, 3):
+            core, middle, outer = _layer_sizes(out, n, 3)
+            assert 0 < core < middle and outer > 0, n
+
+    def test_half_bodies_are_cut_at_their_own_wider_end(self):
+        """Two half spheres side by side, cut at opposite ends of Z: each
+        shows all three layers on its own cut face, and only the outer
+        layer at its tip."""
+        zz, yy, xx = np.indices((12, 20, 44))
+        up = (zz**2 + (yy - 10) ** 2 + (xx - 10) ** 2 <= 81) & (zz < 10)
+        down = ((11 - zz) ** 2 + (yy - 10) ** 2 + (xx - 32) ** 2 <= 81) & (
+            zz > 1
+        )
+        labels = (up * 1 + down * 2).astype(np.uint16)
+
+        out = scipy_filters.subdivide_labels_3layers(
+            labels, is_half_body=True, cut_axis=0, dimension_order="ZYX"
+        )
+
+        np.testing.assert_array_equal(out > 0, labels > 0)
+        face_up, tip_up = out[0, :, :22], out[9, :, :22]
+        face_down, tip_down = out[11, :, 22:], out[2, :, 22:]
+        assert set(np.unique(face_up).tolist()) == {0, 1, 3, 5}
+        assert set(np.unique(face_down).tolist()) == {0, 2, 4, 6}
+        assert set(np.unique(tip_up).tolist()) == {0, 5}
+        assert set(np.unique(tip_down).tolist()) == {0, 6}
