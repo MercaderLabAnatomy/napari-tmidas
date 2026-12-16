@@ -45,13 +45,25 @@ objects in neighboring frames. It is in µm when a voxel size is known, either
 from `scale` or from the raw image's metadata, and in pixels otherwise (see
 `scale` below).
 
+Set it to a little more than the largest step a cell really takes between
+two frames. The default is far larger than that for most movies: HOCT then
+always finds some cell within reach, and a track whose cell disappears tends
+to jump to another one.
+
 ### `neighbors` (int, default: 5)
 Maximum number of candidate neighbors considered per node when building the
 tracking graph.
 
 ### `max_dt` (int, default: 3)
 Maximum temporal gap (in frames) allowed for candidate edges, so tracks can
-bridge across a small number of missed detections.
+bridge across a small number of missed detections. Larger gaps give longer
+tracks but more wrong links; use 1 if a track must stay on one cell.
+
+### `allow_divisions` (bool, default: True)
+Let one cell continue as two. Untick it for cells that do not divide during
+the movie; otherwise a second cell nearby can be taken for a daughter cell.
+Off means HOCT's default solver settings with a prohibitive division cost
+(`division_weight: 1000000`, passed with `--config`).
 
 ### `tile` (string, default: "auto", options: ["auto", "on", "off"])
 Tiled inference mode for large volumes:
@@ -61,17 +73,26 @@ Tiled inference mode for large volumes:
 - **`"off"`**: Never tile.
 
 ### `scale` (string, default: "")
-Physical voxel size as space-separated values, `"t y x"` for 2D+t data or
-`"t z y x"` for 3D+t data, in seconds and µm (e.g. `"12 3.84 1.3 1.3"`).
+Physical voxel size in µm as space-separated values, `"1 y x"` for 2D+t data
+or `"1 z y x"` for 3D+t data (e.g. `"1 3.84 1.3 1.3"`). The first value is
+time. HOCT adds it to the distance between cells, so it is always passed
+as 1, whatever is typed.
 
 - **Empty (default):** the voxel size is read from the raw image's metadata
-  (OME `PhysicalSize`/`TimeIncrement`, or the OME-Zarr scale), so
-  `max_distance` is in µm.
+  (OME `PhysicalSize`, or the OME-Zarr scale), so `max_distance` is in µm.
+  If the image carries no voxel size, the terminal says so and
+  `max_distance` is in pixels.
 - **`pixels`:** track in pixel and frame units, as before v0.6.
 
 > **Changed in v0.6:** an empty `scale` used to mean pixel units. If you
 > tuned `max_distance` in pixels, either type `pixels` here or convert the
 > value to µm.
+
+> **Fixed after v0.6.3:** the frame interval in seconds used to be passed as
+> the time value if the raw image stores one. Movies with an interval close
+> to or above `max_distance` (900 s against 300, for example) lost some or
+> all links and should be tracked again. With 12 s against 300 the effect is
+> negligible.
 
 ### `gurobi_license` (string, default: "")
 Path to a Gurobi license file (`.lic`) used by HOCT's ILP solver. Leave

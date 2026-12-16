@@ -1179,7 +1179,11 @@ class TestHoctTrackingRun:
     def test_empty_scale_is_read_from_the_raw_image(
         self, monkeypatch, ready_env, hoct_pair
     ):
-        """Pixel size and frame interval of the intensity image reach HOCT."""
+        """The pixel size reaches HOCT; the frame interval must not.
+
+        HOCT adds the time axis to the distance between cells, so 12 s would
+        count as 12 µm of movement in every step.
+        """
         self._write_ome_raw(
             hoct_pair,
             PhysicalSizeX=1.3,
@@ -1194,7 +1198,7 @@ class TestHoctTrackingRun:
             None, device="cpu", _source_filepath=str(hoct_pair.label_path)
         )
 
-        assert self._scales(run.cmds[0]) == ["12.0077", "1.3", "1.3"]
+        assert self._scales(run.cmds[0]) == ["1", "1.3", "1.3"]
 
     def test_raw_image_without_frame_interval_keeps_t_in_frames(
         self, monkeypatch, ready_env, hoct_pair
@@ -1242,7 +1246,7 @@ class TestHoctTrackingRun:
         assert self._scales(run.cmds[0]) == []
 
     def test_explicit_scale_overrides_the_raw_metadata(
-        self, monkeypatch, ready_env, hoct_pair
+        self, monkeypatch, ready_env, hoct_pair, capsys
     ):
         self._write_ome_raw(
             hoct_pair, PhysicalSizeX=1.3, PhysicalSizeY=1.3, TimeIncrement=12
@@ -1257,7 +1261,71 @@ class TestHoctTrackingRun:
             _source_filepath=str(hoct_pair.label_path),
         )
 
-        assert self._scales(run.cmds[0]) == ["10", "2", "2"]
+        # The voxel size is taken as typed, the time value is not.
+        assert self._scales(run.cmds[0]) == ["1", "2", "2"]
+        assert "Using 1 instead of 10" in capsys.readouterr().out
+
+    def test_divisions_are_allowed_by_default(
+        self, monkeypatch, ready_env, hoct_pair
+    ):
+        run = _RunRecorder(frames=hoct_pair.tracked)
+        monkeypatch.setattr(mod.subprocess, "run", run)
+
+        mod.hoct_tracking(
+            None, device="cpu", _source_filepath=str(hoct_pair.label_path)
+        )
+
+        assert len(run.cmds) == 1
+        assert "--config" not in run.cmds[0]
+
+    def _run_without_divisions(self, monkeypatch, hoct_pair, template):
+        """Run with divisions off; return (result, config text, track runs)."""
+        track = _RunRecorder(frames=hoct_pair.tracked)
+        seen = {}
+
+        def run(cmd, **kwargs):
+            if cmd[1] == "init-config":
+                Path(cmd[cmd.index("-o") + 1]).write_text(template)
+                return _Completed()
+            seen["path"] = Path(cmd[cmd.index("--config") + 1])
+            seen["text"] = seen["path"].read_text()
+            return track(cmd, **kwargs)
+
+        monkeypatch.setattr(mod.subprocess, "run", run)
+        result = mod.hoct_tracking(
+            None,
+            device="cpu",
+            allow_divisions=False,
+            _source_filepath=str(hoct_pair.label_path),
+        )
+        return result, seen, track
+
+    def test_divisions_off_changes_only_the_division_cost(
+        self, monkeypatch, ready_env, hoct_pair
+    ):
+        result, seen, _ = self._run_without_divisions(
+            monkeypatch,
+            hoct_pair,
+            "appearance_weight: 0.5\ndivision_weight: 0.25\nedge_bias: 0.5\n",
+        )
+
+        assert result is not None
+        assert seen["text"] == (
+            "appearance_weight: 0.5\ndivision_weight: 1000000.0\n"
+            "edge_bias: 0.5\n"
+        )
+        assert not seen["path"].exists()  # temporary file removed
+
+    def test_divisions_off_never_falls_back_to_allowing_them(
+        self, monkeypatch, ready_env, hoct_pair, capsys
+    ):
+        result, _, track = self._run_without_divisions(
+            monkeypatch, hoct_pair, "renamed_setting: 0.25\n"
+        )
+
+        assert result is None
+        assert track.cmds == []
+        assert "no 'division_weight'" in capsys.readouterr().out
 
     def test_output_lands_next_to_the_input_without_an_output_folder(
         self, monkeypatch, ready_env, hoct_pair, tmp_path
@@ -1563,6 +1631,7 @@ class TestScaleFromRawMetadata:
     """``_scale_from_raw_metadata`` for 3D+t and for converter Zarr output."""
 
     def test_tzyx_tiff_gives_t_z_y_x(self, tmp_path):
+        """With t in frames, although the file stores an interval."""
         path = tmp_path / "raw.tif"
         tifffile.imwrite(
             str(path),
@@ -1578,7 +1647,7 @@ class TestScaleFromRawMetadata:
         )
 
         assert mod._scale_from_raw_metadata(str(path), (2, 3, 4, 5), "t") == [
-            "14.4578",
+            "1",
             "3.84",
             "1.3",
             "1.3",
@@ -1596,7 +1665,7 @@ class TestScaleFromRawMetadata:
 
         assert mod._scale_from_raw_metadata(str(path), (2, 3, 4, 5), "t") == []
 
-    def test_converter_zarr_output_gives_its_interval(self, tmp_path):
+    def test_converter_zarr_output_gives_its_voxel_size(self, tmp_path):
         from napari_tmidas._file_conversion import ConversionWorker
 
         out = str(tmp_path / "movie.zarr")
@@ -1612,7 +1681,7 @@ class TestScaleFromRawMetadata:
         )
 
         assert mod._scale_from_raw_metadata(out, (2, 3, 8, 8), "t") == [
-            "12.0077",
+            "1",
             "3.84",
             "1.3",
             "1.3",
