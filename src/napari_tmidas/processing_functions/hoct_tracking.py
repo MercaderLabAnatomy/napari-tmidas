@@ -13,6 +13,7 @@ since HOCT already ships a CTC (Cell Tracking Challenge) exporter.
 import os
 import platform
 import queue
+import re
 import shutil
 import subprocess
 import threading
@@ -767,17 +768,26 @@ def _resolve_scale(scale: str, raw_path: str, movie_shape, tag: str):
     HOCT multiplies every node coordinate by this scale and builds its
     candidate edges (``--max-distance``, ``--neighbors``) on the result, so
     the anisotropy of the voxels matters; its model features use the
-    unscaled pixel coordinates. Empty ``scale`` reads the voxel size from
-    the raw image (OME PhysicalSize / OME-Zarr scale) and the frame
-    interval (OME TimeIncrement / converter attribute). One of the
-    ``_PIXEL_SCALE_KEYWORDS`` tracks in pixel and frame units.
+    unscaled pixel coordinates. The time axis is part of that distance, so
+    the time value is always 1 (frames): a frame interval in seconds would
+    be added to every step and push cells beyond ``--max-distance``. Empty
+    ``scale`` reads the voxel size from the raw image (OME PhysicalSize /
+    OME-Zarr scale). One of the ``_PIXEL_SCALE_KEYWORDS`` tracks in pixel
+    and frame units.
     """
     spec = (scale or "").strip()
     if spec.lower() in _PIXEL_SCALE_KEYWORDS:
         print(f"[{tag}] Tracking in pixel and frame units (scale={spec!r}).")
         return []
     if spec:
-        return [v for v in spec.replace(",", " ").split() if v.strip()]
+        values = spec.replace(",", " ").split()
+        if float(values[0]) != 1.0:
+            print(
+                f"[{tag}] Using 1 instead of {values[0]} for the time value of "
+                "'scale': HOCT adds it to the distance between cells."
+            )
+            values[0] = "1"
+        return values
     return _scale_from_raw_metadata(raw_path, movie_shape, tag)
 
 
@@ -785,7 +795,6 @@ def _scale_from_raw_metadata(raw_path: str, movie_shape, tag: str):
     """'t [z] y x' scale strings from the raw image's metadata, or []."""
     from napari_tmidas.processing_functions.ome_output_utils import (
         _extract_source_physical_scale,
-        extract_source_time_interval,
     )
 
     if movie_shape is None or len(movie_shape) not in (3, 4):
@@ -801,21 +810,43 @@ def _scale_from_raw_metadata(raw_path: str, movie_shape, tag: str):
         )
         return []
 
-    interval = extract_source_time_interval(raw_path)
-    values = [interval or 1.0] + [float(sizes[axis]) for axis in spatial_axes]
+    values = [1.0] + [float(sizes[axis]) for axis in spatial_axes]
     spatial_text = ", ".join(
         f"{axis.lower()}={sizes[axis]:g}" for axis in spatial_axes
     )
-    time_text = (
-        f"t={interval:.6g} s"
-        if interval
-        else "t=1 (no frame interval in the raw image)"
-    )
     print(
-        f"[{tag}] HOCT scale from raw image metadata: {time_text}, "
+        f"[{tag}] HOCT scale from raw image metadata: t=1 (frames), "
         f"{spatial_text} µm; --max-distance is in µm."
     )
     return [f"{value:.6g}" for value in values]
+
+
+# Solver cost that rules divisions out (HOCT's own docs suggest 1e6).
+_NO_DIVISION_WEIGHT = 1_000_000.0
+
+
+def _write_no_division_config(config_path: Path) -> None:
+    """
+    Write HOCT's default solver settings with divisions switched off.
+
+    The defaults come from ``hoct init-config`` rather than from a copy kept
+    here, so they stay those of the installed HOCT version.
+    """
+    result = subprocess.run(
+        [_hoct_env.get_hoct_path(), "init-config", "-o", str(config_path)],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"'hoct init-config' failed: {result.stderr}")
+    text, n_replaced = re.subn(
+        r"(?m)^division_weight:.*$",
+        f"division_weight: {_NO_DIVISION_WEIGHT}",
+        config_path.read_text(encoding="utf-8"),
+    )
+    if n_replaced != 1:
+        raise RuntimeError("no 'division_weight' in HOCT's solver settings")
+    config_path.write_text(text, encoding="utf-8")
 
 
 @BatchProcessingRegistry.register(
@@ -878,6 +909,11 @@ def _scale_from_raw_metadata(raw_path: str, movie_shape, tag: str):
             "max": 20,
             "description": "Maximum temporal gap in frames for candidate edges, allowing bridging of missed detections (HOCT --max-dt).",
         },
+        "allow_divisions": {
+            "type": bool,
+            "default": True,
+            "description": "Let one cell continue as two. Untick for cells that do not divide during the movie: a second cell nearby is then never taken for a daughter cell.",
+        },
         "tile": {
             "type": str,
             "default": "auto",
@@ -887,7 +923,7 @@ def _scale_from_raw_metadata(raw_path: str, movie_shape, tag: str):
         "scale": {
             "type": str,
             "default": "",
-            "description": "Voxel size as space-separated 't y x' or 't z y x' (seconds, µm; e.g. '12 3.84 1.3 1.3'). Leave empty to read it from the raw image's metadata (pixel size and frame interval); type 'pixels' to track in pixel and frame units.",
+            "description": "Voxel size in µm as space-separated '1 y x' or '1 z y x' (e.g. '1 3.84 1.3 1.3'); the first value is time and is always 1. Leave empty to read the voxel size from the raw image's metadata; type 'pixels' to track in pixel and frame units.",
         },
         "gurobi_license": {
             "type": str,
@@ -935,6 +971,7 @@ def hoct_tracking(
     max_distance: float = 300.0,
     neighbors: int = 5,
     max_dt: int = 3,
+    allow_divisions: bool = True,
     tile: str = "auto",
     scale: str = "",
     gurobi_license: str = "",
@@ -989,12 +1026,16 @@ def hoct_tracking(
         Maximum number of candidate neighbors per node
     max_dt : int
         Maximum temporal gap (frames) for candidate edges
+    allow_divisions : bool
+        Let one cell continue as two (default: True). False runs HOCT with
+        its default solver settings and a prohibitive cost for divisions.
     tile : str
         Tiled inference mode: 'auto', 'on', or 'off'
     scale : str
-        Voxel size, space-separated 't y x' or 't z y x' (seconds, µm).
-        Empty reads it from the raw image's metadata (OME pixel size and
-        frame interval); 'pixels' tracks in pixel and frame units.
+        Voxel size in µm, space-separated '1 y x' or '1 z y x'. The first
+        value is time and is always passed as 1. Empty reads the voxel size
+        from the raw image's metadata; 'pixels' tracks in pixel and frame
+        units.
     gurobi_license : str
         Optional path to a Gurobi license file (.lic) used by HOCT's ILP
         solver. Leave empty to auto-detect ~/gurobi.lic (or an
@@ -1156,6 +1197,16 @@ def hoct_tracking(
         )
         if temp_raw_path:
             staged_paths.append(temp_raw_path)
+        scale_values = _resolve_scale(
+            scale, source_raw_path, _movie_shape(label_shape), label_tag
+        )
+        solver_config = None
+        if not allow_divisions:
+            solver_config = (
+                temp_dir / f"hoct_solver_{output_stem}_{_unique_tag()}.yaml"
+            )
+            staged_paths.append(solver_config)
+            _write_no_division_config(solver_config)
     except Exception as exc:
         print(f"[{label_tag}] Failed to prepare HOCT inputs: {exc}")
         _cleanup_paths(staged_paths)
@@ -1187,9 +1238,8 @@ def hoct_tracking(
     if model.strip():
         cmd += ["-m", model.strip()]
 
-    scale_values = _resolve_scale(
-        scale, source_raw_path, _movie_shape(label_shape), label_tag
-    )
+    if solver_config is not None:
+        cmd += ["--config", str(solver_config)]
     for value in scale_values:
         cmd += ["--scale", value]
 
