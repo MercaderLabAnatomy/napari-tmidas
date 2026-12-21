@@ -93,6 +93,13 @@ Cellpose model variant to run.
 - `cpdino`: Cellpose Dino model
 - `cpdino-vitb`: smaller Dino ViT-B model
 
+> **Versions 0.5.7 to 0.6.4 ignored this choice** and always ran `cpsam_v2`.
+> Masks made there with `cpsam`, `cpdino` or `cpdino-vitb` selected came from
+> `cpsam_v2`, although the workflow log names the selected model. Results made
+> with the default are not affected. When repeating such a run, remove or rename the
+> old output, or switch off `skip_overwrite_existing_valid_output`, so that it is
+> not reused.
+
 `cpdino` variants require `dinov3`:
 
 ```bash

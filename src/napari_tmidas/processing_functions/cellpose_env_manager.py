@@ -767,6 +767,9 @@ if _ANISOTROPY and _ANISOTROPY != 1.0:
 
 _MODEL_KWARGS = {{'gpu': {args_dict.get('use_gpu', True)}}}
 _MODEL_TYPE = {repr(args_dict.get('model_type', 'cpsam_v2'))}
+# Cellpose 4 ignores its own model_type argument and loads cpsam_v2;
+# the model has to be named through pretrained_model.
+_MODEL_KWARGS['pretrained_model'] = _MODEL_TYPE
 
 _WORKER_GPU_AFFINITY = {{}}
 
@@ -1130,9 +1133,9 @@ def process_volume(image, name=""):
     sys.stdout.flush()
     model = models.CellposeModel(
         gpu=actual_use_gpu,
-        model_type=_MODEL_TYPE,
+        pretrained_model=_MODEL_TYPE,
     )
-    print(f"Model created (GPU={{model.gpu}})")
+    print(f"Model created (GPU={{model.gpu}}, weights={{model.pretrained_model}})")
     sys.stdout.flush()
 
     print("Running segmentation...")
@@ -1547,7 +1550,7 @@ image = tifffile.imread('{input_file.name}')
 # Create and run model (exactly like original working code)
 model = models.CellposeModel(
     gpu={args_dict.get('use_gpu', True)},
-    model_type={repr(args_dict.get('model_type', 'cpsam_v2'))})
+    pretrained_model={repr(args_dict.get('model_type', 'cpsam_v2'))})
 
 # Prepare normalization parameters (Cellpose 4)
 normalize = {args_dict.get('normalize', {'tile_norm_blocksize': 128})}

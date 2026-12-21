@@ -1615,6 +1615,10 @@ def cellpose_segmentation(
                 "timepoint_step": int(timepoint_step),
                 "selected_timepoints": [int(v) for v in selected_timepoints],
             }
+            if model_type != "cpsam_v2":
+                # v0.5.7-v0.6.4 recorded the chosen model but always ran
+                # cpsam_v2; do not resume those checkpoints as another model.
+                run_signature["model_selection_version"] = 2
             run_signature_json = json.dumps(run_signature, sort_keys=True)
 
             # Per-slab zarr cache: each completed timepoint is stored as an
