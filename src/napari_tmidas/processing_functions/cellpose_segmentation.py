@@ -2247,6 +2247,10 @@ def cellpose_segmentation(
                 "convpaint_force_dedicated_env": bool(convpaint_force_dedicated_env),
                 "convpaint_z_batch_size": int(convpaint_z_batch_size),
             }
+            if model_type != "cpsam_v2":
+                # Same reason as for the interleaved checkpoint: earlier
+                # versions cached cpsam_v2 masks under this model's name.
+                tp_cache_signature["model_selection_version"] = 2
             tp_cache_key = hashlib.sha1(
                 json.dumps(tp_cache_signature, sort_keys=True).encode("utf-8")
             ).hexdigest()[:16]
