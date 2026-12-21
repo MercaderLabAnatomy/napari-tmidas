@@ -1326,6 +1326,46 @@ class TestZarrDirectTimepointCache:
         cellpose_mod.cellpose_segmentation(image, **kwargs)
         assert len(seen) == 3, "cached timepoints must not be recomputed"
 
+    @pytest.mark.parametrize(
+        "model_type, marked", [("cpsam_v2", False), ("cpdino", True)]
+    )
+    def test_cache_of_affected_versions_is_not_reused(
+        self, monkeypatch, tmp_path, model_type, marked
+    ):
+        """v0.5.7-v0.6.4 cached cpsam_v2 masks under every model's name."""
+        image = np.zeros((2, 2, 8, 8), dtype=np.float32)
+        src = _make_zarr_source(tmp_path, shape=image.shape)
+        _stub_env(
+            monkeypatch,
+            lambda command, args: np.zeros((2, 8, 8), dtype=np.int32),
+        )
+        monkeypatch.setattr(
+            cellpose_mod,
+            "write_labels_with_source_metadata",
+            lambda **kw: kw["output_path"],
+        )
+        signatures = []
+        real_dumps = cellpose_mod.json.dumps
+
+        def spy(obj, *a, **kw):
+            if isinstance(obj, dict) and "source_mtime" in obj:
+                signatures.append(dict(obj))
+            return real_dumps(obj, *a, **kw)
+
+        monkeypatch.setattr(cellpose_mod.json, "dumps", spy)
+        cellpose_mod.cellpose_segmentation(
+            image,
+            dim_order="TZYX",
+            model_type=model_type,
+            timepoint_end=1,
+            _source_filepath=src,
+            _output_folder=str(tmp_path / "out"),
+            _output_suffix="_lbl",
+        )
+        assert signatures
+        # The default keeps its old key, so its caches still resume.
+        assert ("model_selection_version" in signatures[0]) is marked
+
 
 # ------------------------------------------- interleaved distributed run
 

@@ -7,6 +7,7 @@ module's own parsing, branching, script generation and cleanup logic is
 exercised for real.
 """
 
+import ast
 import os
 import re
 import subprocess
@@ -1166,6 +1167,36 @@ class TestRunZarrProcessing:
         assert "cellpose version: 4.2" not in out
         assert "segmentation done" in out
 
+    def test_chosen_model_reaches_every_cellpose_model(
+        self, tmp_path, monkeypatch
+    ):
+        """Cellpose 4 ignores model_type= and silently runs cpsam_v2."""
+        source, _ = self._prepare(tmp_path)
+        capture = {}
+        _install_fake_subprocess(
+            monkeypatch,
+            Popen=_zarr_popen(
+                capture, result=np.ones((2, 2), dtype=np.uint32)
+            ),
+        )
+        monkeypatch.setattr(cem, "get_env_python_path", lambda: "/env/py")
+
+        cem.run_zarr_processing(str(source), {"model_type": "cpdino"})
+
+        script = capture["script"]
+        assert _model_call_keywords(script) == [
+            {"gpu": "actual_use_gpu", "pretrained_model": "_MODEL_TYPE"}
+        ]
+        # The distributed path builds its models from these keywords.
+        lines = [
+            line
+            for line in script.splitlines()
+            if line.startswith(("_MODEL_KWARGS", "_MODEL_TYPE"))
+        ]
+        namespace = {}
+        exec("\n".join(lines), namespace)
+        assert namespace["_MODEL_KWARGS"]["pretrained_model"] == "cpdino"
+
     def test_missing_stdout_pipe_is_tolerated(self, tmp_path, monkeypatch):
         source, _ = self._prepare(tmp_path)
         expected = np.full((2, 2), 7, dtype=np.uint32)
@@ -1390,6 +1421,16 @@ class TestRunZarrProcessing:
             )
 
 
+def _model_call_keywords(script):
+    """Keywords of every CellposeModel(...) call in a generated script."""
+    return [
+        {kw.arg: ast.unparse(kw.value) for kw in node.keywords}
+        for node in ast.walk(ast.parse(script))
+        if isinstance(node, ast.Call)
+        and ast.unparse(node.func).endswith("CellposeModel")
+    ]
+
+
 def _legacy_popen(capture, masks=None, returncode=0, lines=()):
     """Popen double that plays the role of the generated TIFF script."""
 
@@ -1452,8 +1493,11 @@ class TestRunLegacyProcessing:
         assert np.array_equal(result, masks)
         assert np.array_equal(capture["input_image"], image)
         assert capture["cmd"][:2] == ["/env/py", "-u"]
+        assert _model_call_keywords(capture["script"]) == [
+            {"gpu": "False", "pretrained_model": "'cyto3'"}
+        ]
         assert "gpu=False," in capture["script"]
-        assert "model_type='cyto3')" in capture["script"]
+        assert "pretrained_model='cyto3')" in capture["script"]
         assert "flow_threshold=0.7," in capture["script"]
         # Every temporary file is removed once the result is read.
         assert not os.path.exists(capture["input_path"])
@@ -1480,7 +1524,7 @@ class TestRunLegacyProcessing:
         cem.run_legacy_processing({"image": np.zeros((2, 2), dtype=np.uint16)})
         script = capture["script"]
         assert "gpu=True," in script
-        assert "model_type='cpsam_v2')" in script
+        assert "pretrained_model='cpsam_v2')" in script
         assert "normalize = {'tile_norm_blocksize': 128}" in script
         assert "batch_size=32," in script
         assert "do_3D=False," in script
@@ -1554,7 +1598,7 @@ class TestRunLegacyProcessing:
         script = capture["script"]
         for expected in [
             "gpu=False,",
-            "model_type='cyto3')",
+            "pretrained_model='cyto3')",
             "channels=[1, 2],",
             "flow_threshold=0.9,",
             "cellprob_threshold=-1.5,",

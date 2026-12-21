@@ -347,3 +347,5 @@ def test_interleaved_run_signature_includes_model_type(tmp_path, monkeypatch):
     with open(settings_files[0], encoding="utf-8") as f:
         saved = json.load(f)
     assert saved["run_signature"]["model_type"] == "cpdino-vitb"
+    # Checkpoints from versions that ran cpsam_v2 instead must not match.
+    assert saved["run_signature"]["model_selection_version"] == 2
