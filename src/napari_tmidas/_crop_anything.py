@@ -8,29 +8,13 @@ The plugin supports both 2D (YX) and 3D (TYX/ZYX) data.
 
 import contextlib
 import os
+import shutil
 import subprocess
-import sys
-from pathlib import Path
+import tempfile
 
 import numpy as np
 
 # Lazy imports for optional heavy dependencies
-try:
-    import requests
-
-    _HAS_REQUESTS = True
-except ImportError:
-    requests = None
-    _HAS_REQUESTS = False
-
-try:
-    import torch
-
-    _HAS_TORCH = True
-except ImportError:
-    torch = None
-    _HAS_TORCH = False
-
 try:
     from magicgui import magicgui
 
@@ -102,12 +86,20 @@ except ImportError:
 from napari_tmidas._file_selector import (
     load_image_file as load_any_image,
 )
+from napari_tmidas._sam2_worker import (
+    Sam2ImagePredictorProxy,
+    Sam2Unavailable,
+    Sam2VideoPredictorProxy,
+    Sam2Worker,
+)
 from napari_tmidas._ui_utils import add_browse_button_to_folder_field
 from napari_tmidas._workflow_log import WorkflowLog
 from napari_tmidas.processing_functions.sam2_env_manager import (
     manager as sam2_manager,
 )
-from napari_tmidas.processing_functions.sam2_mp4 import tif_to_mp4
+from napari_tmidas.processing_functions.sam2_mp4 import (
+    _normalize_frame_to_uint8,
+)
 
 
 def check_or_create_sam2_env(parent_widget=None):
@@ -120,32 +112,13 @@ def check_or_create_sam2_env(parent_widget=None):
     if sam2_manager.is_env_created() and sam2_manager.is_package_installed():
         return True
 
-    # Check for legacy SAM2_PATH environment variable
-    sam2_path = os.environ.get("SAM2_PATH")
-    if sam2_path and os.path.exists(sam2_path):
-        # Verify SAM2 is actually installed at this path
-        try:
-            sys.path.insert(0, sam2_path)
-            import importlib.util
-
-            sam2_spec = importlib.util.find_spec("sam2")
-            if sam2_spec is not None:
-                print(
-                    f"Using existing SAM2 installation from SAM2_PATH: {sam2_path}"
-                )
-                if _HAS_QTPY:
-                    QMessageBox.information(
-                        parent_widget,
-                        "SAM2 Found",
-                        f"Using existing SAM2 installation from:\n{sam2_path}\n\n"
-                        "To use the isolated environment instead, unset SAM2_PATH.",
-                    )
-                return True
-        except (ImportError, AttributeError):
-            print(
-                f"Warning: SAM2_PATH is set to {sam2_path} but SAM2 is not importable. "
-                "Creating isolated environment instead."
-            )
+    # A legacy SAM2_PATH install is not enough: SAM2 runs in a worker process
+    # that needs the dedicated environment, since napari's carries no torch.
+    if os.environ.get("SAM2_PATH"):
+        print(
+            "Note: SAM2_PATH is no longer used; Batch Crop Anything runs SAM2 "
+            f"from its own environment at {sam2_manager.env_dir}."
+        )
 
     # Ask user if they want to create the SAM2 environment
     if _HAS_QTPY:
@@ -200,27 +173,44 @@ def check_or_create_sam2_env(parent_widget=None):
         return False
 
 
-def get_device():
-    if sys.platform == "darwin":
-        # MacOS: Only check for MPS
-        if (
-            hasattr(torch.backends, "mps")
-            and torch.backends.mps.is_available()
-        ):
-            device = torch.device("mps")
-            print("Using Apple Silicon GPU (MPS)")
-        else:
-            device = torch.device("cpu")
-            print("Using CPU")
-    else:
-        # Other platforms: check for CUDA, then CPU
-        if hasattr(torch, "cuda") and torch.cuda.is_available():
-            device = torch.device("cuda")
-            print(f"Using CUDA GPU: {torch.cuda.get_device_name()}")
-        else:
-            device = torch.device("cpu")
-            print("Using CPU")
-    return device
+def _to_mask(mask_logits):
+    """Boolean numpy mask from SAM2 mask logits (or the worker's masks)."""
+    mask = mask_logits > 0.0
+    if hasattr(mask, "cpu"):  # a torch tensor
+        mask = mask.cpu().numpy()
+    return np.asarray(mask)
+
+
+def _write_jpeg_frames(volume, project_z=False):
+    """Write *volume* as the JPEG frame folder SAM2's video predictor reads.
+
+    Frames are numbered ``00000.jpg``, ``00001.jpg``, ... and each is scaled
+    to uint8 on its own.  With *project_z* a 4D (T, Z, Y, X) volume is first
+    reduced to one maximum-intensity projection per time point.  Returns the
+    folder, which the caller removes once the predictor has loaded it.
+    """
+    from PIL import Image
+
+    volume = np.asarray(volume)
+    if project_z and volume.ndim == 4:
+        volume = volume.max(axis=1)
+    folder = tempfile.mkdtemp(prefix="napari_tmidas_sam2_frames_")
+    try:
+        for index, frame in enumerate(volume):
+            frame = _normalize_frame_to_uint8(np.asarray(frame))
+            # JPEG holds grey or RGB only: keep three channels, as the 2D
+            # path does, or just the first when there are fewer.
+            if frame.ndim == 3 and frame.shape[-1] > 3:
+                frame = frame[..., :3]
+            elif frame.ndim == 3 and frame.shape[-1] < 3:
+                frame = frame[..., 0]
+            Image.fromarray(frame).save(
+                os.path.join(folder, f"{index:05d}.jpg"), quality=95
+            )
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return folder
 
 
 class BatchCropAnything:
@@ -260,106 +250,53 @@ class BatchCropAnything:
         self._initialize_sam2()
 
     def _initialize_sam2(self):
-        """Initialize the SAM2 model based on dimension mode."""
+        """Start the SAM2 worker for this dimension mode.
 
-        def download_checkpoint(url, dest_folder):
-            import os
-
-            os.makedirs(dest_folder, exist_ok=True)
-            filename = os.path.join(dest_folder, url.split("/")[-1])
-            if not os.path.exists(filename):
-                print(f"Downloading checkpoint to {filename}...")
-                response = requests.get(url, stream=True, timeout=30)
-                response.raise_for_status()
-                with open(filename, "wb") as f:
-                    for chunk in response.iter_content(chunk_size=8192):
-                        f.write(chunk)
-                print("Download complete.")
-            else:
-                print(f"Checkpoint already exists at {filename}.")
-            return filename
-
+        SAM2 and torch live in their own environment (see
+        :mod:`napari_tmidas.processing_functions.sam2_env_manager`), so the
+        model runs in a resident worker process and ``self.predictor`` is a
+        proxy with the methods of SAM2's own image or video predictor.  On
+        failure the predictor stays None and images load without
+        segmentation.
+        """
+        mode = "video" if self.use_3d else "image"
+        self.predictor = None
+        self.device = None
         try:
-            # import torch
-            print("DEBUG: Starting SAM2 initialization...")
-
-            self.device = get_device()
-            print(f"DEBUG: Device set to {self.device}")
-
-            # Download checkpoint if needed
-            checkpoint_url = "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_large.pt"
-            checkpoint_path = download_checkpoint(
-                checkpoint_url, "/opt/sam2/checkpoints/"
-            )
-            print(f"DEBUG: Checkpoint path: {checkpoint_path}")
-
-            # Use relative config path for SAM2's Hydra config system
-            model_cfg = "configs/sam2.1/sam2.1_hiera_l.yaml"
-            print(f"DEBUG: Model config: {model_cfg}")
-
+            print(f"DEBUG: Starting SAM2 {mode} worker...")
+            self._ensure_checkpoint()
+            worker = Sam2Worker.instance(mode)
+            self.device = worker.device
             if self.use_3d:
-                print("DEBUG: Initializing SAM2 Video Predictor...")
-                from sam2.build_sam import build_sam2_video_predictor
-
-                self.predictor = build_sam2_video_predictor(
-                    model_cfg, checkpoint_path, device=self.device
-                )
-                self.viewer.status = (
-                    f"Initialized SAM2 Video Predictor on {self.device}"
-                )
-                print("DEBUG: SAM2 Video Predictor initialized successfully")
+                self.predictor = Sam2VideoPredictorProxy(worker)
+                kind = "Video"
             else:
-                print("DEBUG: Initializing SAM2 Image Predictor...")
-                from sam2.build_sam import build_sam2
-                from sam2.sam2_image_predictor import SAM2ImagePredictor
-
-                self.predictor = SAM2ImagePredictor(
-                    build_sam2(model_cfg, checkpoint_path)
-                )
-                self.viewer.status = (
-                    f"Initialized SAM2 Image Predictor on {self.device}"
-                )
-                print("DEBUG: SAM2 Image Predictor initialized successfully")
-
-        except (
-            ImportError,
-            RuntimeError,
-            ValueError,
-            FileNotFoundError,
-            requests.RequestException,
-            AttributeError,
-            ModuleNotFoundError,
-        ) as e:
-            import traceback
-
-            error_msg = f"SAM2 initialization failed: {str(e)}"
-            error_type = type(e).__name__
+                self.predictor = Sam2ImagePredictorProxy(worker)
+                kind = "Image"
+            self.viewer.status = (
+                f"Initialized SAM2 {kind} Predictor on {self.device}"
+            )
+            print(f"DEBUG: SAM2 {kind} Predictor ready on {self.device}")
+        except (Sam2Unavailable, OSError, subprocess.SubprocessError) as e:
+            error_msg = f"SAM2 initialization failed: {e}"
             self.viewer.status = (
                 f"{error_msg} - Images will load without segmentation"
             )
-            self.predictor = None
-            print(f"DEBUG: SAM2 Error ({error_type}): {error_msg}")
-            print("DEBUG: Full traceback:")
-            print(traceback.format_exc())
+            print(f"DEBUG: {error_msg}")
             print(
-                "DEBUG: Note: Images will still load, but automatic segmentation will not be available."
+                "DEBUG: Images will still load, but automatic segmentation "
+                "will not be available."
             )
 
-            # Provide specific guidance based on error type
-            if isinstance(e, FileNotFoundError):
-                print(
-                    "DEBUG: This appears to be a missing file issue. Check SAM2 installation and config paths."
-                )
-            elif isinstance(e, (ImportError, ModuleNotFoundError)):
-                print(
-                    "DEBUG: This appears to be a SAM2 import issue. Check SAM2 installation."
-                )
-            elif isinstance(e, RuntimeError):
-                print(
-                    "DEBUG: This appears to be a runtime issue, possibly GPU/CUDA related."
-                )
-            else:
-                print(f"DEBUG: Unexpected error type: {error_type}")
+    @staticmethod
+    def _ensure_checkpoint():
+        """Download the model checkpoint if environment setup did not."""
+        if os.path.exists(Sam2Worker.checkpoint_path()):
+            return
+        if sam2_manager.is_env_created():
+            sam2_manager._download_model_checkpoint(
+                sam2_manager.get_env_python_path()
+            )
 
     def load_images(self, folder_path: str):
         """Load images from the specified folder path."""
@@ -722,7 +659,6 @@ class BatchCropAnything:
         except (
             ValueError,
             RuntimeError,
-            torch.cuda.OutOfMemoryError,
             TypeError,
         ) as e:
             import traceback
@@ -732,7 +668,6 @@ class BatchCropAnything:
 
     def _generate_2d_segmentation(self, confidence_threshold):
         """Generate initial 2D segmentation - start with empty labels for interactive mode."""
-        device_type = "cuda" if self.device.type == "cuda" else "cpu"
         # Ensure image is in the correct format for SAM2
         image = self.current_image_for_segmentation
 
@@ -806,13 +741,8 @@ class BatchCropAnything:
         )
 
         # Set the image in the predictor for later use (2D mode only)
-        device_type = "cuda" if self.device.type == "cuda" else "cpu"
         if hasattr(self.predictor, "set_image"):
-            with (
-                torch.inference_mode(),
-                torch.autocast(device_type, dtype=torch.float32),
-            ):
-                self.predictor.set_image(resized_image)
+            self.predictor.set_image(resized_image)
         else:
             print(
                 "DEBUG: Skipping set_image - predictor doesn't support it (likely VideoPredictor)"
@@ -843,93 +773,34 @@ class BatchCropAnything:
             labels = np.zeros(volume_shape, dtype=np.uint32)
             self.segmentation_result = labels
 
-            # Create a temp directory for the MP4 conversion if needed
-            import os
-            import tempfile
+            # SAM2's video predictor reads a folder of JPEG frames. A TZYX
+            # volume is reduced to one Z projection per time point first.
+            project_z = (
+                getattr(self, "has_z_dim", False)
+                and self.current_image_for_segmentation.ndim == 4
+            )
+            self.viewer.status = "Preparing frames for SAM2..."
+            frames_dir = _write_jpeg_frames(
+                self.current_image_for_segmentation, project_z=project_z
+            )
 
-            temp_dir = tempfile.gettempdir()
-            mp4_path = None
-
-            # If we need to save a modified version for MP4 conversion
-            need_temp_tif = False
-            temp_tif_path = None
-
-            # Check if we have a 4D volume with Z dimension
-            if (
-                hasattr(self, "has_z_dim")
-                and self.has_z_dim
-                and len(self.current_image_for_segmentation.shape) == 4
-            ):
-                # We need to convert the 4D TZYX to a 3D TYX for proper video conversion
-                # by taking maximum intensity projection of Z for each time point
-                self.viewer.status = (
-                    "Converting 4D TZYX volume to 3D TYX for SAM2..."
-                )
-
-                # Create maximum intensity projection along Z axis (axis 1 in TZYX)
-                projected_volume = np.max(
-                    self.current_image_for_segmentation, axis=1
-                )
-
-                # Save this as a temporary TIF for MP4 conversion
-                temp_tif_path = os.path.join(
-                    temp_dir, f"temp_projected_{os.path.basename(image_path)}"
-                )
-                imwrite(temp_tif_path, projected_volume)
-                need_temp_tif = True
-
-                # Check if MP4 already exists
-                expected_mp4 = str(Path(temp_tif_path).with_suffix(".mp4"))
-                if os.path.exists(expected_mp4):
-                    self.viewer.status = (
-                        f"Using existing MP4: {os.path.basename(expected_mp4)}"
-                    )
-                    print(
-                        f"DEBUG: MP4 already exists, skipping conversion: {expected_mp4}"
-                    )
-                    mp4_path = expected_mp4
-                else:
-                    # Convert the projected TIF to MP4
-                    self.viewer.status = "Converting projected 3D volume to MP4 format for SAM2..."
-                    mp4_path = tif_to_mp4(temp_tif_path)
-            else:
-                # Check if MP4 already exists for the original image
-                expected_mp4 = str(Path(image_path).with_suffix(".mp4"))
-                if os.path.exists(expected_mp4):
-                    self.viewer.status = (
-                        f"Using existing MP4: {os.path.basename(expected_mp4)}"
-                    )
-                    print(
-                        f"DEBUG: MP4 already exists, skipping conversion: {expected_mp4}"
-                    )
-                    mp4_path = expected_mp4
-                else:
-                    # Convert original volume to video format for SAM2
-                    self.viewer.status = (
-                        "Converting 3D volume to MP4 format for SAM2..."
-                    )
-                    mp4_path = tif_to_mp4(image_path)
-
-            # Initialize SAM2 state with the video
+            # Initialize SAM2 state with the video; the predictor holds the
+            # frames in memory afterwards, so the folder can go.
             self.viewer.status = "Initializing SAM2 Video Predictor..."
             try:
-                device_type = "cuda" if self.device.type == "cuda" else "cpu"
-                with (
-                    torch.inference_mode(),
-                    torch.autocast(device_type, dtype=torch.float32),
-                ):
-                    self._sam2_state = self.predictor.init_state(mp4_path)
+                self._sam2_state = self.predictor.init_state(frames_dir)
             except (
                 RuntimeError,
                 ValueError,
                 TypeError,
-                torch.cuda.OutOfMemoryError,
             ) as e:
                 self.viewer.status = (
                     f"Error initializing SAM2 video predictor: {str(e)}"
                 )
                 print(f"SAM2 video predictor initialization failed: {e}")
                 return
+            finally:
+                shutil.rmtree(frames_dir, ignore_errors=True)
 
             # Store needed state for 3D processing
             self._sam2_next_obj_id = 1
@@ -971,15 +842,6 @@ class BatchCropAnything:
                     0, 0
                 )  # Set the first dimension (typically time/z) to 0
 
-            # Clean up temporary file if we created one
-            if (
-                need_temp_tif
-                and temp_tif_path
-                and os.path.exists(temp_tif_path)
-            ):
-                with contextlib.suppress(Exception):
-                    os.remove(temp_tif_path)
-
             # Show instructions
             self.viewer.status = (
                 "3D Mode active: IMPORTANT - Navigate to the FIRST SLICE where object appears (using slider), "
@@ -992,7 +854,6 @@ class BatchCropAnything:
         except (
             FileNotFoundError,
             RuntimeError,
-            torch.cuda.OutOfMemoryError,
             ValueError,
             OSError,
         ) as e:
@@ -1116,7 +977,7 @@ class BatchCropAnything:
                 )
 
                 # Convert logits to mask and update segmentation
-                mask = (out_mask_logits[0] > 0.0).cpu().numpy()
+                mask = _to_mask(out_mask_logits[0])
 
                 # Fix mask dimensions if needed
                 if mask.ndim > 2:
@@ -1169,7 +1030,6 @@ class BatchCropAnything:
             KeyError,
             ValueError,
             RuntimeError,
-            torch.cuda.OutOfMemoryError,
         ) as e:
             import traceback
 
@@ -1224,68 +1084,53 @@ class BatchCropAnything:
 
             # Try to perform SAM2 propagation with error handling
             try:
-                # Use torch.inference_mode() and torch.autocast to ensure consistent dtypes
-                device_type = "cuda" if self.device.type == "cuda" else "cpu"
-                with (
-                    torch.inference_mode(),
-                    torch.autocast(device_type, dtype=torch.float32),
-                ):
-                    # Attempt to run SAM2 propagation - this will iterate through all frames
-                    for (
-                        frame_idx,
-                        object_ids,
-                        mask_logits,
-                    ) in self.predictor.propagate_in_video(self._sam2_state):
-                        if frame_idx >= total_frames:
-                            continue
+                # Attempt to run SAM2 propagation - this will iterate through all frames
+                for (
+                    frame_idx,
+                    object_ids,
+                    mask_logits,
+                ) in self.predictor.propagate_in_video(self._sam2_state):
+                    if frame_idx >= total_frames:
+                        continue
 
-                        # Find our object ID in the results
-                        # obj_mask = None
-                        for i, prop_obj_id in enumerate(object_ids):
-                            if prop_obj_id == obj_id:
-                                # Get the mask for our object
-                                mask = (mask_logits[i] > 0.0).cpu().numpy()
+                    # Find our object ID in the results
+                    # obj_mask = None
+                    for i, prop_obj_id in enumerate(object_ids):
+                        if prop_obj_id == obj_id:
+                            # Get the mask for our object
+                            mask = _to_mask(mask_logits[i])
 
-                                # Fix dimensions if needed
-                                if mask.ndim > 2:
-                                    mask = mask.squeeze()
+                            # Fix dimensions if needed
+                            if mask.ndim > 2:
+                                mask = mask.squeeze()
 
-                                # Resize if needed
-                                if (
-                                    mask.shape
-                                    != self.segmentation_result[
-                                        frame_idx
-                                    ].shape
-                                ):
-                                    mask = resize(
-                                        mask.astype(float),
-                                        self.segmentation_result[
-                                            frame_idx
-                                        ].shape,
-                                        order=0,
-                                        preserve_range=True,
-                                        anti_aliasing=False,
-                                    ).astype(bool)
+                            # Resize if needed
+                            if (
+                                mask.shape
+                                != self.segmentation_result[frame_idx].shape
+                            ):
+                                mask = resize(
+                                    mask.astype(float),
+                                    self.segmentation_result[frame_idx].shape,
+                                    order=0,
+                                    preserve_range=True,
+                                    anti_aliasing=False,
+                                ).astype(bool)
 
-                                # Update segmentation - only replacing background pixels
-                                self.segmentation_result[frame_idx][
-                                    mask
-                                    & (
-                                        self.segmentation_result[frame_idx]
-                                        == 0
-                                    )
-                                ] = obj_id
+                            # Update segmentation - only replacing background pixels
+                            self.segmentation_result[frame_idx][
+                                mask
+                                & (self.segmentation_result[frame_idx] == 0)
+                            ] = obj_id
 
-                                # Update progress visualization
-                                progress_data = progress_layer.data
-                                progress_data[frame_idx] = (
-                                    mask.astype(float) * 0.8
-                                )
-                                progress_layer.data = progress_data
+                            # Update progress visualization
+                            progress_data = progress_layer.data
+                            progress_data[frame_idx] = mask.astype(float) * 0.8
+                            progress_layer.data = progress_data
 
-                        # Update status occasionally
-                        if frame_idx % 10 == 0:
-                            self.viewer.status = f"Propagating: frame {frame_idx+1}/{total_frames}"
+                    # Update status occasionally
+                    if frame_idx % 10 == 0:
+                        self.viewer.status = f"Propagating: frame {frame_idx + 1}/{total_frames}"
 
             except RuntimeError as e:
                 # If we get a dtype mismatch or other error, the current frame's mask to other frames
@@ -1311,7 +1156,7 @@ class BatchCropAnything:
 
                     # Update status occasionally
                     if frame_idx % 10 == 0:
-                        self.viewer.status = f"Fallback propagation: frame {frame_idx+1}/{total_frames}"
+                        self.viewer.status = f"Fallback propagation: frame {frame_idx + 1}/{total_frames}"
 
             # Remove progress layer after 2 seconds
             import threading
@@ -1333,7 +1178,6 @@ class BatchCropAnything:
             IndexError,
             ValueError,
             RuntimeError,
-            torch.cuda.OutOfMemoryError,
             TypeError,
         ) as e:
             import traceback
@@ -1499,7 +1343,6 @@ class BatchCropAnything:
     def _on_rectangle_added(self, rectangle_coords):
         """Handle rectangle selection for segmentation."""
         print("DEBUG: _on_rectangle_added called!")
-        device_type = "cuda" if self.device.type == "cuda" else "cpu"
         try:
             # Rectangle coords are in the form of a 4x2 or 4x3 array (corners)
             # Convert to bounding box format [x_min, y_min, x_max, y_max]
@@ -1591,7 +1434,7 @@ class BatchCropAnything:
 
                     print("DEBUG: Segmentation complete, processing mask")
                     # Update current frame
-                    mask = (out_mask_logits[0] > 0.0).cpu().numpy()
+                    mask = _to_mask(out_mask_logits[0])
                     if mask.ndim > 2:
                         mask = mask.squeeze()
 
@@ -1706,69 +1549,59 @@ class BatchCropAnything:
                             f"Segmenting object {obj_id} with box..."
                         )
 
-                        with (
-                            torch.inference_mode(),
-                            torch.autocast(device_type),
-                        ):
-                            masks, scores, _ = self.predictor.predict(
-                                box=box,
-                                multimask_output=False,
+                        masks, scores, _ = self.predictor.predict(
+                            box=box,
+                            multimask_output=False,
+                        )
+
+                        # Get the mask
+                        if len(masks) > 0:
+                            best_mask = masks[0]
+
+                            # Resize if needed
+                            if (
+                                best_mask.shape
+                                != self.segmentation_result.shape
+                            ):
+                                best_mask = resize(
+                                    best_mask.astype(float),
+                                    self.segmentation_result.shape,
+                                    order=0,
+                                    preserve_range=True,
+                                    anti_aliasing=False,
+                                ).astype(bool)
+
+                            # Apply mask (only overwrite background)
+                            mask_condition = np.logical_and(
+                                best_mask, (self.segmentation_result == 0)
+                            )
+                            self.segmentation_result[mask_condition] = obj_id
+
+                            # Update label info.  One comparison pass
+                            # serves both the area and the centroid.
+                            y_indices, x_indices = np.nonzero(
+                                self.segmentation_result == obj_id
+                            )
+                            area = y_indices.size
+                            center_y = (
+                                np.mean(y_indices) if len(y_indices) > 0 else 0
+                            )
+                            center_x = (
+                                np.mean(x_indices) if len(x_indices) > 0 else 0
                             )
 
-                            # Get the mask
-                            if len(masks) > 0:
-                                best_mask = masks[0]
+                            self.label_info[obj_id] = {
+                                "area": area,
+                                "center_y": center_y,
+                                "center_x": center_x,
+                                "score": float(scores[0]),
+                            }
 
-                                # Resize if needed
-                                if (
-                                    best_mask.shape
-                                    != self.segmentation_result.shape
-                                ):
-                                    best_mask = resize(
-                                        best_mask.astype(float),
-                                        self.segmentation_result.shape,
-                                        order=0,
-                                        preserve_range=True,
-                                        anti_aliasing=False,
-                                    ).astype(bool)
-
-                                # Apply mask (only overwrite background)
-                                mask_condition = np.logical_and(
-                                    best_mask, (self.segmentation_result == 0)
-                                )
-                                self.segmentation_result[mask_condition] = (
-                                    obj_id
-                                )
-
-                                # Update label info.  One comparison pass
-                                # serves both the area and the centroid.
-                                y_indices, x_indices = np.nonzero(
-                                    self.segmentation_result == obj_id
-                                )
-                                area = y_indices.size
-                                center_y = (
-                                    np.mean(y_indices)
-                                    if len(y_indices) > 0
-                                    else 0
-                                )
-                                center_x = (
-                                    np.mean(x_indices)
-                                    if len(x_indices) > 0
-                                    else 0
-                                )
-
-                                self.label_info[obj_id] = {
-                                    "area": area,
-                                    "center_y": center_y,
-                                    "center_x": center_x,
-                                    "score": float(scores[0]),
-                                }
-
-                                self.viewer.status = (
-                                    f"Segmented object {obj_id} from box"
-                                )
-                            else:
-                                self.viewer.status = "No valid mask produced"
+                            self.viewer.status = (
+                                f"Segmented object {obj_id} from box"
+                            )
+                        else:
+                            self.viewer.status = "No valid mask produced"
 
                         # Update the UI
                         self._update_label_layer()
@@ -1804,7 +1637,6 @@ class BatchCropAnything:
 
     def _on_points_clicked(self, layer, event):
         """Handle clicks on the points layer for adding/removing points."""
-        device_type = "cuda" if self.device.type == "cuda" else "cpu"
         try:
             # Only process clicks, not drags
             if event.type != "mouse_press":
@@ -1947,7 +1779,7 @@ class BatchCropAnything:
                     )
 
                     # Update current frame
-                    mask = (out_mask_logits[0] > 0.0).cpu().numpy()
+                    mask = _to_mask(out_mask_logits[0])
                     if mask.ndim > 2:
                         mask = mask.squeeze()
 
@@ -1997,7 +1829,7 @@ class BatchCropAnything:
                         obj_mask = None
                         for i, prop_obj_id in enumerate(prop_obj_ids):
                             if prop_obj_id == obj_id:
-                                obj_mask = (mask_logits[i] > 0.0).cpu().numpy()
+                                obj_mask = _to_mask(mask_logits[i])
                                 if obj_mask.ndim > 2:
                                     obj_mask = obj_mask.squeeze()
 
@@ -2036,7 +1868,7 @@ class BatchCropAnything:
 
                                 # Update status
                                 if frame_idx % 5 == 0:
-                                    self.viewer.status = f"Propagating: frame {frame_idx+1}/{frame_count}"
+                                    self.viewer.status = f"Propagating: frame {frame_idx + 1}/{frame_count}"
                                     # Remove the viewer.update() call as it's causing errors
 
                     # Final update of progress layer
@@ -2171,70 +2003,64 @@ class BatchCropAnything:
 
                     self.viewer.status = f"Segmenting object {obj_id} with {len(points)} points..."
 
-                    with torch.inference_mode(), torch.autocast(device_type):
-                        masks, scores, _ = self.predictor.predict(
-                            point_coords=points,
-                            point_labels=labels,
-                            multimask_output=True,
+                    masks, scores, _ = self.predictor.predict(
+                        point_coords=points,
+                        point_labels=labels,
+                        multimask_output=True,
+                    )
+
+                    # Get best mask
+                    if len(masks) > 0:
+                        best_mask = masks[0]
+
+                        # Update segmentation result
+                        if best_mask.shape != self.segmentation_result.shape:
+                            best_mask = resize(
+                                best_mask.astype(float),
+                                self.segmentation_result.shape,
+                                order=0,
+                                preserve_range=True,
+                                anti_aliasing=False,
+                            ).astype(bool)
+
+                        # Apply mask based on point type
+                        if point_label < 0:
+                            # Remove only from current object
+                            mask_condition = np.logical_and(
+                                self.segmentation_result == obj_id,
+                                best_mask,
+                            )
+                            self.segmentation_result[mask_condition] = 0
+                        else:
+                            # Add to current object (only overwrite background)
+                            mask_condition = np.logical_and(
+                                best_mask, (self.segmentation_result == 0)
+                            )
+                            self.segmentation_result[mask_condition] = obj_id
+
+                        # Update label info.  One comparison pass serves
+                        # both the area and the centroid.
+                        y_indices, x_indices = np.nonzero(
+                            self.segmentation_result == obj_id
+                        )
+                        area = y_indices.size
+                        center_y = (
+                            np.mean(y_indices) if len(y_indices) > 0 else 0
+                        )
+                        center_x = (
+                            np.mean(x_indices) if len(x_indices) > 0 else 0
                         )
 
-                        # Get best mask
-                        if len(masks) > 0:
-                            best_mask = masks[0]
+                        self.label_info[obj_id] = {
+                            "area": area,
+                            "center_y": center_y,
+                            "center_x": center_x,
+                            "score": float(scores[0]),
+                        }
 
-                            # Update segmentation result
-                            if (
-                                best_mask.shape
-                                != self.segmentation_result.shape
-                            ):
-                                best_mask = resize(
-                                    best_mask.astype(float),
-                                    self.segmentation_result.shape,
-                                    order=0,
-                                    preserve_range=True,
-                                    anti_aliasing=False,
-                                ).astype(bool)
-
-                            # Apply mask based on point type
-                            if point_label < 0:
-                                # Remove only from current object
-                                mask_condition = np.logical_and(
-                                    self.segmentation_result == obj_id,
-                                    best_mask,
-                                )
-                                self.segmentation_result[mask_condition] = 0
-                            else:
-                                # Add to current object (only overwrite background)
-                                mask_condition = np.logical_and(
-                                    best_mask, (self.segmentation_result == 0)
-                                )
-                                self.segmentation_result[mask_condition] = (
-                                    obj_id
-                                )
-
-                            # Update label info.  One comparison pass serves
-                            # both the area and the centroid.
-                            y_indices, x_indices = np.nonzero(
-                                self.segmentation_result == obj_id
-                            )
-                            area = y_indices.size
-                            center_y = (
-                                np.mean(y_indices) if len(y_indices) > 0 else 0
-                            )
-                            center_x = (
-                                np.mean(x_indices) if len(x_indices) > 0 else 0
-                            )
-
-                            self.label_info[obj_id] = {
-                                "area": area,
-                                "center_y": center_y,
-                                "center_x": center_x,
-                                "score": float(scores[0]),
-                            }
-
-                            self.viewer.status = f"Updated object {obj_id}"
-                        else:
-                            self.viewer.status = "No valid mask produced"
+                        self.viewer.status = f"Updated object {obj_id}"
+                    else:
+                        self.viewer.status = "No valid mask produced"
 
                     # Update the UI
                     self._update_label_layer()
@@ -2463,9 +2289,7 @@ class BatchCropAnything:
                     }
                 else:
                     label_areas = {
-                        label_id: np.sum(
-                            self.segmentation_result == label_id
-                        )
+                        label_id: np.sum(self.segmentation_result == label_id)
                         for label_id in missing
                     }
                 for label_id, area in label_areas.items():
@@ -2731,9 +2555,7 @@ class BatchCropAnything:
         selected, where OR-ing one ``segmentation_result == label_id``
         comparison per label cost a full pass each.
         """
-        return np.isin(
-            self.segmentation_result, np.asarray(list(label_ids))
-        )
+        return np.isin(self.segmentation_result, np.asarray(list(label_ids)))
 
     def preview_crop(self, label_ids=None):
         """Preview the crop result with the selected label IDs."""
@@ -2881,14 +2703,9 @@ class BatchCropAnything:
         """Reset SAM2 predictor state for 2D segmentation."""
         if not self.use_3d and hasattr(self, "prepared_sam2_image"):
             # Re-set the image in the predictor (only for ImagePredictor)
-            device_type = "cuda" if self.device.type == "cuda" else "cpu"
             try:
                 if hasattr(self.predictor, "set_image"):
-                    with (
-                        torch.inference_mode(),
-                        torch.autocast(device_type, dtype=torch.float32),
-                    ):
-                        self.predictor.set_image(self.prepared_sam2_image)
+                    self.predictor.set_image(self.prepared_sam2_image)
                 else:
                     print(
                         "DEBUG: reset_sam2_state - predictor doesn't have set_image method"

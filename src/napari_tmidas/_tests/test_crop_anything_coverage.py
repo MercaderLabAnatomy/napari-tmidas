@@ -15,7 +15,6 @@ module object, because the names are imported into it; patching
 run.
 """
 
-import importlib.util
 import os
 import sys
 import threading
@@ -62,36 +61,6 @@ class FakeTensor:
 
     def numpy(self):
         return self.array
-
-
-class NullContext:
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc_info):
-        return False
-
-
-class StubOutOfMemoryError(RuntimeError):
-    """Stands in for ``torch.cuda.OutOfMemoryError`` in ``except`` tuples."""
-
-
-def make_torch_stub():
-    """A ``torch`` module just complete enough for this module's use."""
-    stub = types.SimpleNamespace()
-    stub.float32 = "float32"
-    stub.inference_mode = lambda *args, **kwargs: NullContext()
-    stub.autocast = lambda *args, **kwargs: NullContext()
-    stub.cuda = types.SimpleNamespace(
-        OutOfMemoryError=StubOutOfMemoryError,
-        is_available=lambda: False,
-        get_device_name=lambda: "Stub GPU",
-    )
-    stub.device = lambda name: types.SimpleNamespace(type=name)
-    stub.backends = types.SimpleNamespace(
-        mps=types.SimpleNamespace(is_available=lambda: False)
-    )
-    return stub
 
 
 class FakePointsLayer:
@@ -182,17 +151,9 @@ def no_sam2(monkeypatch):
 def processor(make_napari_viewer, no_sam2):
     proc = ca.BatchCropAnything(make_napari_viewer())
     proc.predictor = None
-    # ``_initialize_sam2`` is what normally sets these; several handlers
-    # read ``self.device`` before their own guards run.
-    proc.device = types.SimpleNamespace(type="cpu")
+    # ``_initialize_sam2`` is what normally sets this.
+    proc.device = "cpu"
     return proc
-
-
-@pytest.fixture
-def torch_stub(monkeypatch):
-    stub = make_torch_stub()
-    monkeypatch.setattr(ca, "torch", stub)
-    return stub
 
 
 @pytest.fixture
@@ -299,12 +260,6 @@ class TestCheckOrCreateSam2Env:
             ca.sam2_manager, "is_package_installed", lambda: False
         )
 
-    @pytest.fixture(autouse=True)
-    def _restore_sys_path(self):
-        before = list(sys.path)
-        yield
-        sys.path[:] = before
-
     def _answer(self, monkeypatch, answer):
         monkeypatch.setattr(
             ca.QMessageBox,
@@ -312,43 +267,23 @@ class TestCheckOrCreateSam2Env:
             lambda *args, **kwargs: answer,
         )
 
-    def _install_fake_sam2(self, monkeypatch):
-        module = types.ModuleType("sam2")
-        module.__spec__ = importlib.util.spec_from_loader("sam2", loader=None)
-        monkeypatch.setitem(sys.modules, "sam2", module)
-
-    def test_existing_sam2_path_is_reused(self, monkeypatch, tmp_path):
-        self._install_fake_sam2(monkeypatch)
-        monkeypatch.setenv("SAM2_PATH", str(tmp_path))
-
-        assert ca.check_or_create_sam2_env() is True
-        assert self.dialogs == [("info", "SAM2 Found")]
-        assert str(tmp_path) in sys.path
-
-    def test_unimportable_sam2_path_falls_through(
+    def test_a_legacy_sam2_path_still_needs_the_environment(
         self, monkeypatch, tmp_path, capsys
     ):
+        # SAM2 runs in the sam2-env worker, so an importable SAM2_PATH no
+        # longer short-circuits the setup: the user is still asked.
+        asked = []
         monkeypatch.setenv("SAM2_PATH", str(tmp_path))
         monkeypatch.setattr(
-            importlib.util,
-            "find_spec",
-            lambda name: (_ for _ in ()).throw(ImportError("no sam2")),
+            ca.QMessageBox,
+            "question",
+            lambda *args, **kwargs: asked.append(args[1]) or ca.QMessageBox.No,
         )
-        self._answer(monkeypatch, ca.QMessageBox.No)
 
         assert ca.check_or_create_sam2_env() is False
-        # The "SAM2 Found" dialog must not fire, and the warning has to
-        # name the path that turned out to be unusable -- otherwise this
-        # would also pass on the plain "no SAM2_PATH" route.
+        assert asked == ["Create SAM2 Environment?"]
         assert self.dialogs == []
-        assert f"SAM2_PATH is set to {tmp_path}" in capsys.readouterr().out
-
-    def test_missing_sam2_path_is_ignored(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("SAM2_PATH", str(tmp_path / "gone"))
-        self._answer(monkeypatch, ca.QMessageBox.No)
-
-        assert ca.check_or_create_sam2_env() is False
-        assert self.dialogs == []
+        assert "SAM2_PATH is no longer used" in capsys.readouterr().out
 
     def test_declining_the_dialog_creates_nothing(self, monkeypatch):
         created = []
@@ -404,246 +339,107 @@ class TestCheckOrCreateSam2Env:
         assert self.dialogs == []
 
 
-class TestGetDevice:
-    """Accelerator selection, driven entirely by the torch stub."""
-
-    def test_cpu_when_nothing_is_available(self, monkeypatch, torch_stub):
-        monkeypatch.setattr(ca.sys, "platform", "linux")
-
-        assert ca.get_device().type == "cpu"
-
-    def test_cuda_is_preferred_on_linux(self, monkeypatch, torch_stub):
-        monkeypatch.setattr(ca.sys, "platform", "linux")
-        torch_stub.cuda.is_available = lambda: True
-
-        assert ca.get_device().type == "cuda"
-
-    def test_mps_is_used_on_macos(self, monkeypatch, torch_stub):
-        monkeypatch.setattr(ca.sys, "platform", "darwin")
-        torch_stub.backends.mps.is_available = lambda: True
-        # CUDA is never consulted on macOS.
-        torch_stub.cuda.is_available = lambda: True
-
-        assert ca.get_device().type == "mps"
-
-    def test_macos_without_mps_falls_back_to_cpu(
-        self, monkeypatch, torch_stub
-    ):
-        monkeypatch.setattr(ca.sys, "platform", "darwin")
-
-        assert ca.get_device().type == "cpu"
-
-
 class TestInitializeSam2:
-    """Model construction, with the checkpoint download stubbed out."""
-
-    CHECKPOINT = "sam2.1_hiera_large.pt"
-    CHECKPOINT_DIR = "/opt/sam2/checkpoints/"
-    CHECKPOINT_PATH = CHECKPOINT_DIR + CHECKPOINT
-    CONFIG = "configs/sam2.1/sam2.1_hiera_l.yaml"
+    """The predictor is a proxy for a SAM2 worker in the sam2-env."""
 
     @pytest.fixture
     def viewer(self):
         return types.SimpleNamespace(status="")
 
-    @pytest.fixture(autouse=True)
-    def _no_disk_writes(self, monkeypatch, torch_stub):
-        """The module downloads into a hard-coded /opt path; block it."""
-        monkeypatch.setattr(ca.os, "makedirs", lambda *a, **k: None)
+    @pytest.fixture
+    def workers(self, monkeypatch, tmp_path):
+        """Record which worker modes are started; never spawn one."""
+        started = []
+        checkpoint = tmp_path / "sam2.1_hiera_large.pt"
+        checkpoint.write_bytes(b"weights")
 
-    def _checkpoint_present(self, monkeypatch, present=True):
-        real_exists = ca.os.path.exists
+        def instance(mode="image"):
+            started.append(mode)
+            return types.SimpleNamespace(device="cuda", mode=mode)
 
-        def fake_exists(path):
-            if str(path).endswith(self.CHECKPOINT):
-                return present
-            return real_exists(path)
-
-        monkeypatch.setattr(ca.os.path, "exists", fake_exists)
-
-    def _redirect_checkpoint_writes(self, monkeypatch, tmp_path):
-        """Send the hard-coded /opt/sam2 write into *tmp_path*.
-
-        ``_initialize_sam2`` writes the checkpoint to an absolute path
-        outside the repository.  Nothing may land there, and whether it
-        happens to exist must not decide the outcome of the test.
-        """
-        import builtins
-
-        real_open = builtins.open
-        landing = tmp_path / self.CHECKPOINT
-
-        def guarded_open(file, *args, **kwargs):
-            if str(file).startswith(self.CHECKPOINT_DIR):
-                assert str(file) == self.CHECKPOINT_PATH
-                return real_open(landing, *args, **kwargs)
-            return real_open(file, *args, **kwargs)
-
-        monkeypatch.setattr(builtins, "open", guarded_open)
-        return landing
-
-    def _install_sam2(self, monkeypatch, built):
-        build_sam = types.ModuleType("sam2.build_sam")
-        build_sam.build_sam2 = lambda cfg, ckpt: built.append(
-            ("build_sam2", cfg, ckpt)
-        ) or "raw-model"
-        build_sam.build_sam2_video_predictor = (
-            lambda cfg, ckpt, device=None: built.append(
-                ("video", cfg, ckpt, device)
-            )
-            or "video-predictor"
+        monkeypatch.setattr(ca.Sam2Worker, "instance", instance)
+        monkeypatch.setattr(
+            ca.Sam2Worker, "checkpoint_path", lambda: str(checkpoint)
         )
-        image_pred = types.ModuleType("sam2.sam2_image_predictor")
-        image_pred.SAM2ImagePredictor = lambda model: (
-            "image-predictor",
-            model,
-        )
-        package = types.ModuleType("sam2")
-        package.__path__ = []
-        monkeypatch.setitem(sys.modules, "sam2", package)
-        monkeypatch.setitem(sys.modules, "sam2.build_sam", build_sam)
-        monkeypatch.setitem(
-            sys.modules, "sam2.sam2_image_predictor", image_pred
-        )
+        return types.SimpleNamespace(started=started, checkpoint=checkpoint)
 
-    def test_builds_the_image_predictor_in_2d(self, monkeypatch, viewer):
-        built = []
-        self._checkpoint_present(monkeypatch)
-        self._install_sam2(monkeypatch, built)
-
+    def test_2d_drives_the_image_worker(self, viewer, workers):
         proc = ca.BatchCropAnything(viewer, use_3d=False)
 
-        assert proc.predictor == ("image-predictor", "raw-model")
-        assert built == [
-            (
-                "build_sam2",
-                self.CONFIG,
-                self.CHECKPOINT_PATH,
-            )
-        ]
-        assert "Image Predictor" in viewer.status
-        # No video predictor may be built in 2D mode.
-        assert proc.use_3d is False
+        assert isinstance(proc.predictor, ca.Sam2ImagePredictorProxy)
+        assert workers.started == ["image"]
+        assert proc.device == "cuda"
+        assert viewer.status == "Initialized SAM2 Image Predictor on cuda"
 
-    def test_builds_the_video_predictor_in_3d(self, monkeypatch, viewer):
-        built = []
-        self._checkpoint_present(monkeypatch)
-        self._install_sam2(monkeypatch, built)
-
+    def test_3d_drives_the_video_worker(self, viewer, workers):
         proc = ca.BatchCropAnything(viewer, use_3d=True)
 
-        assert proc.predictor == "video-predictor"
-        assert built == [
-            (
-                "video",
-                self.CONFIG,
-                self.CHECKPOINT_PATH,
-                proc.device,
-            )
-        ]
-        assert "Video Predictor" in viewer.status
+        assert isinstance(proc.predictor, ca.Sam2VideoPredictorProxy)
+        assert workers.started == ["video"]
+        assert viewer.status == "Initialized SAM2 Video Predictor on cuda"
 
-    def test_a_missing_checkpoint_is_downloaded(
-        self, monkeypatch, viewer, tmp_path
+    def test_nothing_is_imported_from_torch_in_process(self):
+        # The napari environment carries no torch; Crop Anything must not
+        # need it (that was the AttributeError on 'NoneType'.device).
+        assert not hasattr(ca, "torch")
+        assert not hasattr(ca, "get_device")
+
+    def test_a_missing_checkpoint_is_fetched_into_the_env(
+        self, monkeypatch, viewer, workers
     ):
-        """The weights are streamed to the checkpoint path, then loaded."""
-        requested = []
-        built = []
-        self._checkpoint_present(monkeypatch, present=False)
-        self._install_sam2(monkeypatch, built)
-
-        class Response:
-            def raise_for_status(self):
-                return None
-
-            def iter_content(self, chunk_size=None):
-                assert chunk_size == 8192
-                yield b"wei"
-                yield b"ghts"
-
+        workers.checkpoint.unlink()
+        fetched = []
+        monkeypatch.setattr(ca.sam2_manager, "is_env_created", lambda: True)
         monkeypatch.setattr(
-            ca.requests,
-            "get",
-            lambda url, **kwargs: requested.append((url, kwargs))
-            or Response(),
+            ca.sam2_manager, "get_env_python_path", lambda: "/env/python"
         )
-        landing = self._redirect_checkpoint_writes(monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            ca.sam2_manager, "_download_model_checkpoint", fetched.append
+        )
 
-        proc = ca.BatchCropAnything(viewer, use_3d=False)
+        ca.BatchCropAnything(viewer, use_3d=False)
 
-        assert len(requested) == 1
-        url, kwargs = requested[0]
-        assert url.endswith(self.CHECKPOINT)
-        assert kwargs == {"stream": True, "timeout": 30}
-        # Every streamed chunk is written, in order.
-        assert landing.read_bytes() == b"weights"
-        # ...and the file just written is the one handed to the builder.
-        assert built[0][2] == self.CHECKPOINT_PATH
-        assert proc.predictor == ("image-predictor", "raw-model")
+        assert fetched == ["/env/python"]
 
-    def test_an_existing_checkpoint_is_not_re_downloaded(
-        self, monkeypatch, viewer, tmp_path
+    def test_a_present_checkpoint_is_not_fetched(
+        self, monkeypatch, viewer, workers
     ):
-        built = []
-        self._checkpoint_present(monkeypatch, present=True)
-        self._install_sam2(monkeypatch, built)
         monkeypatch.setattr(
-            ca.requests,
-            "get",
-            lambda *a, **k: pytest.fail("checkpoint present; must not fetch"),
+            ca.sam2_manager,
+            "_download_model_checkpoint",
+            lambda python: pytest.fail("checkpoint present; must not fetch"),
         )
-        self._redirect_checkpoint_writes(monkeypatch, tmp_path)
+        ca.BatchCropAnything(viewer, use_3d=False)
 
-        proc = ca.BatchCropAnything(viewer, use_3d=False)
+    def test_an_unavailable_worker_leaves_no_predictor(
+        self, monkeypatch, viewer, workers
+    ):
+        def refuse(mode="image"):
+            raise ca.Sam2Unavailable("SAM2 is not installed.")
 
-        assert proc.predictor == ("image-predictor", "raw-model")
-        assert built[0][2] == self.CHECKPOINT_PATH
-
-    def test_a_download_error_leaves_no_predictor(self, monkeypatch, viewer):
-        self._checkpoint_present(monkeypatch, present=False)
-
-        def boom(url, **kwargs):
-            raise ca.requests.RequestException("offline")
-
-        monkeypatch.setattr(ca.requests, "get", boom)
+        monkeypatch.setattr(ca.Sam2Worker, "instance", refuse)
 
         proc = ca.BatchCropAnything(viewer, use_3d=False)
 
         assert proc.predictor is None
+        assert proc.device is None
         assert viewer.status == (
-            "SAM2 initialization failed: offline"
+            "SAM2 initialization failed: SAM2 is not installed."
             " - Images will load without segmentation"
         )
 
-    def test_a_missing_sam2_package_leaves_no_predictor(
-        self, monkeypatch, viewer
+    def test_a_worker_that_cannot_be_spawned_leaves_no_predictor(
+        self, monkeypatch, viewer, workers
     ):
-        self._checkpoint_present(monkeypatch)
-        monkeypatch.setattr(
-            ca.requests,
-            "get",
-            lambda *a, **k: pytest.fail("checkpoint present; must not fetch"),
-        )
-        monkeypatch.setitem(sys.modules, "sam2", None)
+        def refuse(mode="image"):
+            raise FileNotFoundError("python")
 
-        proc = ca.BatchCropAnything(viewer, use_3d=False)
+        monkeypatch.setattr(ca.Sam2Worker, "instance", refuse)
+
+        proc = ca.BatchCropAnything(viewer, use_3d=True)
 
         assert proc.predictor is None
-        # The failure has to be the sam2 import, not some unrelated error.
-        assert viewer.status.startswith("SAM2 initialization failed")
-        assert "sam2" in viewer.status
         assert "Images will load without segmentation" in viewer.status
-
-    def test_a_device_failure_leaves_no_predictor(self, monkeypatch, viewer):
-        def boom():
-            raise RuntimeError("CUDA driver missing")
-
-        monkeypatch.setattr(ca, "get_device", boom)
-
-        proc = ca.BatchCropAnything(viewer, use_3d=False)
-
-        assert proc.predictor is None
-        assert "CUDA driver missing" in viewer.status
 
 
 class TestLoadCurrentImage:
@@ -1552,7 +1348,7 @@ class TestGenerate2dSegmentation:
     """
 
     @pytest.fixture
-    def prepared(self, scene, torch_stub):
+    def prepared(self, scene):
         scene.predictor = StubPredictor(np.zeros((16, 16), dtype=bool))
         return scene
 
@@ -1608,9 +1404,7 @@ class TestGenerate2dSegmentation:
         # The labels keep the full resolution of the original.
         assert prepared.segmentation_result.shape == (1500, 1500)
 
-    def test_a_video_predictor_is_not_asked_to_set_an_image(
-        self, scene, torch_stub
-    ):
+    def test_a_video_predictor_is_not_asked_to_set_an_image(self, scene):
         """A predictor without ``set_image`` must not break the setup."""
         scene.predictor = PredictorWithoutSetImage()
 
@@ -1627,7 +1421,7 @@ class TestRectangleSegmentation:
     SQUARE = np.array([[2.0, 3.0], [2.0, 9.0], [7.0, 9.0], [7.0, 3.0]])
 
     @pytest.fixture
-    def boxed(self, scene, torch_stub):
+    def boxed(self, scene):
         mask = np.zeros((16, 16), dtype=bool)
         mask[2:8, 3:10] = True
         scene.segmentation_result = np.zeros((16, 16), dtype=np.uint32)
@@ -1708,9 +1502,7 @@ class TestRectangleSegmentation:
         assert not boxed.segmentation_result.any()
         assert boxed.label_info == {}
 
-    def test_a_video_predictor_is_rejected_in_box_mode(
-        self, scene, torch_stub
-    ):
+    def test_a_video_predictor_is_rejected_in_box_mode(self, scene):
         scene.predictor = PredictorWithoutSetImage()
         scene.segmentation_result = np.zeros((16, 16), dtype=np.uint32)
 
@@ -1736,7 +1528,7 @@ class TestPointSegmentation:
     """A click on the points layer turned into a label (2D)."""
 
     @pytest.fixture
-    def clicked(self, scene, torch_stub):
+    def clicked(self, scene):
         mask = np.zeros((16, 16), dtype=bool)
         mask[10:14, 10:14] = True
         scene.segmentation_result = np.zeros((16, 16), dtype=np.uint32)
@@ -1805,9 +1597,7 @@ class TestPointSegmentation:
         assert clicked.predictor.predict_kwargs == []
         assert len(clicked.points.data) == 0
 
-    def test_a_video_predictor_is_rejected_in_2d_point_mode(
-        self, scene, torch_stub
-    ):
+    def test_a_video_predictor_is_rejected_in_2d_point_mode(self, scene):
         scene.predictor = PredictorWithoutSetImage()
         scene.segmentation_result = np.zeros((16, 16), dtype=np.uint32)
 
@@ -1832,7 +1622,7 @@ class Test3dPropagation:
     """Video propagation of one object across every frame."""
 
     @pytest.fixture
-    def propagating(self, volume, torch_stub, no_threads):
+    def propagating(self, volume, no_threads):
         volume.segmentation_result = np.zeros((3, 8, 8), dtype=np.uint32)
         volume.label_info = {}
         mask = np.zeros((8, 8), dtype=float)
@@ -1854,9 +1644,7 @@ class Test3dPropagation:
             "Propagation of object 1 complete"
         )
 
-    def test_labels_already_in_a_frame_are_not_overwritten(
-        self, propagating
-    ):
+    def test_labels_already_in_a_frame_are_not_overwritten(self, propagating):
         propagating.segmentation_result[1][1:3, 1:3] = 7
 
         propagating._propagate_mask_for_current_object(1, 0)
@@ -1887,9 +1675,7 @@ class Test3dPropagation:
             "Propagation of object 2 complete"
         )
 
-    def test_without_a_video_state_nothing_propagates(
-        self, volume, torch_stub
-    ):
+    def test_without_a_video_state_nothing_propagates(self, volume):
         volume._sam2_state = None
         volume.predictor = StubVideoPredictor(
             np.ones((8, 8), dtype=float), frames=3
@@ -1912,7 +1698,7 @@ class Test3dRectangleSegmentation:
     RECT = np.array([[1.0, 1.0], [1.0, 3.0], [3.0, 3.0], [3.0, 1.0]])
 
     @pytest.fixture
-    def boxed_volume(self, volume, torch_stub, no_threads):
+    def boxed_volume(self, volume, no_threads):
         volume.segmentation_result = np.zeros((3, 8, 8), dtype=np.uint32)
         volume.label_info = {}
         mask = np.zeros((8, 8), dtype=float)
@@ -1945,9 +1731,7 @@ class Test3dRectangleSegmentation:
             )
         assert boxed_volume.label_layer.name.startswith("Segmentation (")
 
-    def test_without_a_video_state_the_box_is_refused(
-        self, boxed_volume
-    ):
+    def test_without_a_video_state_the_box_is_refused(self, boxed_volume):
         boxed_volume._sam2_state = None
 
         boxed_volume._on_rectangle_added(self.RECT)

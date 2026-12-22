@@ -17,9 +17,7 @@ the "remove progress layer later" thread would outlive the viewer.
 
 import os
 import sys
-import tempfile
 import threading
-import types
 
 import numpy as np
 import pytest
@@ -62,30 +60,6 @@ class FakeTensor:
 
     def numpy(self):
         return self.array
-
-
-class NullContext:
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc_info):
-        return False
-
-
-class StubOutOfMemoryError(RuntimeError):
-    pass
-
-
-def make_torch_stub():
-    stub = types.SimpleNamespace()
-    stub.float32 = "float32"
-    stub.inference_mode = lambda *args, **kwargs: NullContext()
-    stub.autocast = lambda *args, **kwargs: NullContext()
-    stub.cuda = types.SimpleNamespace(
-        OutOfMemoryError=StubOutOfMemoryError,
-        is_available=lambda: False,
-    )
-    return stub
 
 
 class FakeEvent:
@@ -185,14 +159,9 @@ def no_sam2(monkeypatch):
 
     def fake_init(self):
         self.predictor = None
-        self.device = types.SimpleNamespace(type="cpu")
+        self.device = "cpu"
 
     monkeypatch.setattr(ca.BatchCropAnything, "_initialize_sam2", fake_init)
-
-
-@pytest.fixture
-def torch_stub(monkeypatch):
-    monkeypatch.setattr(ca, "torch", make_torch_stub())
 
 
 @pytest.fixture
@@ -212,7 +181,7 @@ def no_threads(monkeypatch):
 
 
 @pytest.fixture
-def processor(make_napari_viewer, no_sam2, torch_stub):
+def processor(make_napari_viewer, no_sam2):
     return ca.BatchCropAnything(make_napari_viewer())
 
 
@@ -361,35 +330,54 @@ class TestGenerateWithSensitivity:
 # --------------------------------------------------------------------------
 # _generate_3d_segmentation
 # --------------------------------------------------------------------------
+def read_frames(folder):
+    """The JPEG frames in *folder*, in SAM2's numeric order."""
+    from PIL import Image
+
+    names = sorted(os.listdir(folder), key=lambda n: int(n.split(".")[0]))
+    return names, [
+        np.asarray(Image.open(os.path.join(folder, n))) for n in names
+    ]
+
+
 class TestGenerate3dSegmentation:
     """Setting up the SAM2 video predictor for a stack."""
 
     @pytest.fixture
-    def converted(self, volume, monkeypatch, tmp_path):
-        """Record MP4 conversions instead of running ffmpeg."""
-        conversions = []
-
-        def fake_tif_to_mp4(path):
-            conversions.append(path)
-            return str(tmp_path / "converted.mp4")
-
-        monkeypatch.setattr(ca, "tif_to_mp4", fake_tif_to_mp4)
+    def recorded(self, volume):
+        """Capture the frame folder the predictor is handed, before it goes."""
         volume.predictor = VideoPredictor(np.zeros((8, 8)))
-        return volume, conversions
+        seen = {}
+        real_init = volume.predictor.init_state
 
-    def test_the_stack_is_converted_and_handed_to_the_predictor(
-        self, converted, tmp_path
+        def init_state(path):
+            seen["path"] = path
+            seen["names"], seen["frames"] = read_frames(path)
+            return real_init(path)
+
+        volume.predictor.init_state = init_state
+        return volume, seen
+
+    def test_the_stack_is_handed_to_the_predictor_as_jpeg_frames(
+        self, recorded
     ):
-        proc, conversions = converted
+        proc, seen = recorded
         proc.segmentation_result[0, 0, 0] = 5
         proc.sam2_points_by_obj = {5: [[0, 0]]}
 
         result = proc._generate_3d_segmentation(0.7, proc.images[0])
 
         assert result is True
-        assert conversions == [proc.images[0]]
-        assert proc.predictor.init_paths == [str(tmp_path / "converted.mp4")]
+        assert seen["names"] == ["00000.jpg", "00001.jpg", "00002.jpg"]
+        assert [f.shape for f in seen["frames"]] == [(8, 8)] * 3
+        assert proc.predictor.init_paths == [seen["path"]]
         assert proc._sam2_state is proc.predictor.state
+        # The predictor holds the frames now; the folder is gone, and nothing
+        # was written next to the input image.
+        assert not os.path.exists(seen["path"])
+        assert sorted(os.listdir(os.path.dirname(proc.images[0]))) == [
+            "vol.tif"
+        ]
         # A fresh, empty uint32 volume replaces whatever was there.
         assert proc.segmentation_result.shape == (3, 8, 8)
         assert proc.segmentation_result.dtype == np.uint32
@@ -400,8 +388,8 @@ class TestGenerate3dSegmentation:
         assert proc.sam2_labels_by_obj == {}
         assert proc.viewer.status.startswith("3D Mode active")
 
-    def test_clicks_on_the_labels_go_to_the_3d_handler(self, converted):
-        proc, _ = converted
+    def test_clicks_on_the_labels_go_to_the_3d_handler(self, recorded):
+        proc, _ = recorded
 
         proc._generate_3d_segmentation(0.7, proc.images[0])
 
@@ -416,11 +404,11 @@ class TestGenerate3dSegmentation:
         assert labels == [proc.label_layer]
         assert proc.viewer.dims.point[0] == 0
 
-    def test_napari_own_drag_callbacks_survive(self, converted):
+    def test_napari_own_drag_callbacks_survive(self, recorded):
         # Regression: the setup used to empty mouse_drag_callbacks, taking
         # napari's labels-polygon handler with it, and removing the layer
         # then raised ValueError.
-        proc, _ = converted
+        proc, _ = recorded
 
         proc._generate_3d_segmentation(0.7, proc.images[0])
 
@@ -432,84 +420,51 @@ class TestGenerate3dSegmentation:
         ]
         proc.viewer.layers.remove(proc.label_layer)
 
-    def test_an_existing_mp4_is_reused(self, converted, tmp_path):
-        proc, conversions = converted
-        existing = tmp_path / "vol.mp4"
-        existing.write_bytes(b"not really a video")
+    def test_a_non_string_path_falls_back_to_the_current_image(self, recorded):
+        proc, seen = recorded
 
-        proc._generate_3d_segmentation(0.7, proc.images[0])
+        assert proc._generate_3d_segmentation(0.7, None) is True
+        assert len(seen["frames"]) == 3
 
-        assert conversions == []
-        assert proc.predictor.init_paths == [str(existing)]
-
-    def test_a_non_string_path_falls_back_to_the_current_image(
-        self, converted
-    ):
-        proc, conversions = converted
-
-        proc._generate_3d_segmentation(0.7, None)
-
-        assert conversions == [proc.images[0]]
-
-    def test_a_4d_stack_is_projected_along_z_first(
-        self, processor, tmp_path, monkeypatch
-    ):
+    def test_a_4d_stack_is_projected_along_z_first(self, processor, tmp_path):
         image = np.zeros((2, 3, 8, 8), dtype=np.uint8)
         image[0, 2, 1, 1] = 90  # brightest plane differs per time point
         image[1, 0, 4, 4] = 60
         load_volume(processor, tmp_path, image=image, name="tzyx.tif")
         processor.has_z_dim = True
         processor.predictor = VideoPredictor(np.zeros((8, 8)))
-        scratch = tmp_path / "scratch"
-        scratch.mkdir()
-        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(scratch))
         seen = {}
 
-        def fake_tif_to_mp4(path):
-            seen["path"] = path
-            seen["data"] = tifffile.imread(path)
-            return str(scratch / "projected.mp4")
+        def init_state(path):
+            seen["names"], seen["frames"] = read_frames(path)
+            return object()
 
-        monkeypatch.setattr(ca, "tif_to_mp4", fake_tif_to_mp4)
+        processor.predictor.init_state = init_state
 
         assert processor._generate_3d_segmentation(0.7, processor.images[0])
 
-        assert seen["path"] == str(scratch / "temp_projected_tzyx.tif")
-        np.testing.assert_array_equal(seen["data"], image.max(axis=1))
-        # The projection was only needed for the conversion.
-        assert not os.path.exists(seen["path"])
+        # One frame per time point, each the Z projection of its stack.
+        assert seen["names"] == ["00000.jpg", "00001.jpg"]
+        first, second = seen["frames"]
+        assert np.unravel_index(first.argmax(), first.shape) == (1, 1)
+        assert np.unravel_index(second.argmax(), second.shape) == (4, 4)
         assert processor.segmentation_result.shape == (2, 3, 8, 8)
 
-    def test_a_projected_mp4_from_an_earlier_run_is_reused(
-        self, processor, tmp_path, monkeypatch
-    ):
-        image = np.ones((2, 3, 8, 8), dtype=np.uint8)
-        load_volume(processor, tmp_path, image=image, name="tzyx.tif")
-        processor.has_z_dim = True
-        processor.predictor = VideoPredictor(np.zeros((8, 8)))
-        scratch = tmp_path / "scratch"
-        scratch.mkdir()
-        cached = scratch / "temp_projected_tzyx.mp4"
-        cached.write_bytes(b"cached")
-        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(scratch))
-        monkeypatch.setattr(
-            ca,
-            "tif_to_mp4",
-            lambda path: pytest.fail("the cached MP4 should be reused"),
-        )
-
-        processor._generate_3d_segmentation(0.7, processor.images[0])
-
-        assert processor.predictor.init_paths == [str(cached)]
-        assert not (scratch / "temp_projected_tzyx.tif").exists()
-
     def test_a_predictor_that_cannot_open_the_video_is_reported(
-        self, converted
+        self, recorded, monkeypatch
     ):
-        proc, _ = converted
+        proc, _ = recorded
+        folders = []
+        real_write = ca._write_jpeg_frames
+
+        def write(*args, **kwargs):
+            folders.append(real_write(*args, **kwargs))
+            return folders[-1]
+
+        monkeypatch.setattr(ca, "_write_jpeg_frames", write)
 
         def refuse(path):
-            raise RuntimeError("bad codec")
+            raise RuntimeError("no images found")
 
         proc.predictor.init_state = refuse
         before = proc.label_layer
@@ -518,29 +473,103 @@ class TestGenerate3dSegmentation:
 
         assert result is None
         assert proc.viewer.status == (
-            "Error initializing SAM2 video predictor: bad codec"
+            "Error initializing SAM2 video predictor: no images found"
         )
+        # The frames are cleaned up on failure too.
+        assert not os.path.exists(folders[0])
         # Setup stopped before the click handler was swapped in.
         assert proc.label_layer is before
         assert proc._on_3d_label_clicked not in (
             proc.label_layer.mouse_drag_callbacks
         )
 
-    def test_a_failed_conversion_is_reported(self, volume, monkeypatch):
+    def test_frames_that_cannot_be_written_are_reported(
+        self, volume, monkeypatch
+    ):
         volume.predictor = VideoPredictor(np.zeros((8, 8)))
 
-        def missing(path):
-            raise FileNotFoundError("ffmpeg not found")
+        def full(*args, **kwargs):
+            raise OSError("No space left on device")
 
-        monkeypatch.setattr(ca, "tif_to_mp4", missing)
+        monkeypatch.setattr(ca, "_write_jpeg_frames", full)
 
         result = volume._generate_3d_segmentation(0.7, volume.images[0])
 
         assert result is False
         assert volume.viewer.status == (
-            "Error in 3D segmentation setup: ffmpeg not found"
+            "Error in 3D segmentation setup: No space left on device"
         )
         assert volume.predictor.init_paths == []
+
+
+class TestWriteJpegFrames:
+    """The frame folder SAM2's video predictor reads."""
+
+    def test_each_frame_is_scaled_to_uint8_on_its_own(self):
+        volume = np.zeros((2, 4, 4), dtype=np.uint16)
+        volume[0, 0, 0] = 100
+        volume[1, 0, 0] = 60000
+        folder = ca._write_jpeg_frames(volume)
+        try:
+            names, frames = read_frames(folder)
+        finally:
+            ca.shutil.rmtree(folder)
+        assert names == ["00000.jpg", "00001.jpg"]
+        assert all(f.dtype == np.uint8 for f in frames)
+        # Both frames reach (near) full brightness despite a 600x range.
+        assert frames[0].max() > 200
+        assert frames[1].max() > 200
+
+    def test_rgb_frames_stay_rgb(self):
+        volume = np.zeros((1, 4, 4, 3), dtype=np.uint8)
+        volume[0, ..., 0] = 255
+        folder = ca._write_jpeg_frames(volume)
+        try:
+            _, (frame,) = read_frames(folder)
+        finally:
+            ca.shutil.rmtree(folder)
+        assert frame.shape == (4, 4, 3)
+        assert frame[..., 0].min() > 200
+        assert frame[..., 2].max() < 50
+
+    @pytest.mark.parametrize(
+        ("channels", "shape"), [(1, (4, 4)), (2, (4, 4)), (5, (4, 4, 3))]
+    )
+    def test_channels_are_cut_to_what_jpeg_holds(self, channels, shape):
+        volume = np.zeros((1, 4, 4, channels), np.uint8)
+        folder = ca._write_jpeg_frames(volume)
+        try:
+            _, (frame,) = read_frames(folder)
+        finally:
+            ca.shutil.rmtree(folder)
+        assert frame.shape == shape
+
+    def test_without_project_z_a_4d_volume_is_not_projected(self):
+        volume = np.zeros((2, 4, 4, 3), dtype=np.uint8)
+        folder = ca._write_jpeg_frames(volume, project_z=False)
+        try:
+            names, _ = read_frames(folder)
+        finally:
+            ca.shutil.rmtree(folder)
+        assert names == ["00000.jpg", "00001.jpg"]
+
+    def test_a_failed_write_leaves_no_folder(self, monkeypatch, tmp_path):
+        made = tmp_path / "frames"
+
+        def mkdtemp(prefix=None):
+            made.mkdir()
+            return str(made)
+
+        def normalize(frame):
+            if made.joinpath("00000.jpg").exists():
+                raise MemoryError("second frame")
+            return frame
+
+        monkeypatch.setattr(ca.tempfile, "mkdtemp", mkdtemp)
+        monkeypatch.setattr(ca, "_normalize_frame_to_uint8", normalize)
+        with pytest.raises(MemoryError):
+            ca._write_jpeg_frames(np.zeros((2, 4, 4), np.uint8))
+        assert not made.exists()
 
 
 # --------------------------------------------------------------------------
@@ -1199,7 +1228,6 @@ class TestBatchCropAnythingEntry:
         self,
         make_napari_viewer,
         no_sam2,
-        torch_stub,
         folder,
         monkeypatch,
         dimensions,

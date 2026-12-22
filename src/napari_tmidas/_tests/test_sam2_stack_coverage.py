@@ -7,7 +7,8 @@ Three modules cooperate to run SAM2 out-of-process:
 * ``napari_tmidas._sam2_worker`` -- the napari-side client that owns the
   subprocess and turns every failure into ``Sam2Unavailable``.
 * ``napari_tmidas.processing_functions.sam2_mp4`` -- the TIFF -> MP4 helper
-  used to feed SAM2's video predictor.
+  (Crop Anything now feeds the video predictor JPEG frames instead, but
+  keeps its per-frame uint8 normalisation).
 
 Neither ``torch``/``sam2`` nor ``cv2`` is installed here, so those are
 injected as fakes; no real subprocess is ever spawned.
@@ -138,7 +139,9 @@ class _LoopbackStdin:
             reply = self._handler(request)
             if reply is None:
                 continue
-            self._out.feed(_frame(reply))
+            # A list answers with several frames, as a streaming op does.
+            for one in reply if isinstance(reply, list) else [reply]:
+                self._out.feed(_frame(one))
 
     def close(self):
         self.closed = True
@@ -273,7 +276,7 @@ def _run_server(monkeypatch, *requests):
 @pytest.fixture(autouse=True)
 def _reset_worker_singleton():
     yield
-    worker_mod.Sam2Worker._instance = None
+    worker_mod.Sam2Worker._instances.clear()
 
 
 @pytest.fixture
@@ -668,6 +671,7 @@ class TestWorkerLifecycle:
                 "op": "load",
                 "checkpoint": worker_mod.Sam2Worker.checkpoint_path(),
                 "model_cfg": "configs/sam2.1/sam2.1_hiera_l.yaml",
+                "mode": "image",
             }
         ]
         assert worker.device == "cuda"
@@ -803,7 +807,7 @@ class TestWorkerLifecycle:
         assert first.device == "cpu"
 
         worker_mod.Sam2Worker.shutdown_instance()
-        assert worker_mod.Sam2Worker._instance is None
+        assert worker_mod.Sam2Worker._instances == {}
         assert procs[0].stdin.closed is True
         assert first.device is None
 
@@ -814,9 +818,39 @@ class TestWorkerLifecycle:
         worker_mod.Sam2Worker.shutdown_instance()
 
     def test_shutdown_instance_without_an_instance_is_harmless(self):
-        worker_mod.Sam2Worker._instance = None
+        worker_mod.Sam2Worker._instances.clear()
         worker_mod.Sam2Worker.shutdown_instance()
-        assert worker_mod.Sam2Worker._instance is None
+        worker_mod.Sam2Worker.shutdown_instance("video")
+        assert worker_mod.Sam2Worker._instances == {}
+
+    def test_each_mode_gets_its_own_process(self, ready_env, monkeypatch):
+        loads = []
+
+        def fake_popen(argv, **kwargs):
+            def handler(request):
+                loads.append(request.get("mode"))
+                return {"ok": True, "device": "cpu"}
+
+            return _FakeProc(handler)
+
+        monkeypatch.setattr(worker_mod.subprocess, "Popen", fake_popen)
+        image = worker_mod.Sam2Worker.instance()
+        video = worker_mod.Sam2Worker.instance("video")
+        assert image is not video
+        assert (image.mode, video.mode) == ("image", "video")
+        assert worker_mod.Sam2Worker.instance("image") is image
+        assert loads == ["image", "video"]
+
+        worker_mod.Sam2Worker.shutdown_instance("video")
+        assert set(worker_mod.Sam2Worker._instances) == {"image"}
+        assert video.is_running() is False
+        assert image.is_running() is True
+        worker_mod.Sam2Worker.shutdown_instance()
+        assert image.is_running() is False
+
+    def test_an_unknown_mode_is_refused(self):
+        with pytest.raises(ValueError, match="unknown SAM2 worker mode"):
+            worker_mod.Sam2Worker("audio")
 
     def test_a_dead_process_restarts_on_the_next_start(
         self, ready_env, monkeypatch
@@ -1079,6 +1113,590 @@ class TestWorkerInference:
         np.testing.assert_array_equal(mask, _expected_masks(1)[0])
         assert type(score) is float
         assert score == 0.0
+
+
+class _FakeLogits:
+    """The slice of the torch tensor API ``_sam2_server._masks`` uses."""
+
+    def __init__(self, array):
+        self.array = np.asarray(array, dtype=np.float32)
+
+    def __gt__(self, other):
+        return _FakeLogits(self.array > other)
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return self.array.astype(bool)
+
+
+class _FakeVideoPredictor:
+    """Stands in for ``SAM2VideoPredictor``; object *k*'s mask has *k* set
+    pixels in row 0, so a test can tell the objects apart."""
+
+    def __init__(self, num_frames=3):
+        self.num_frames = num_frames
+        self.calls = []
+        self.fail_at = None
+
+    def init_state(self, video_path):
+        self.calls.append(("init_state", video_path))
+        return {"num_frames": self.num_frames, "path": video_path}
+
+    def _logits(self, obj_ids):
+        logits = np.full((len(obj_ids), 1, 2, 4), -1.0, np.float32)
+        for i, obj_id in enumerate(obj_ids):
+            logits[i, 0, 0, :obj_id] = 1.0
+        return _FakeLogits(logits)
+
+    def add_new_points_or_box(self, inference_state, **kwargs):
+        self.calls.append(("add", inference_state, kwargs))
+        obj_ids = [kwargs["obj_id"]]
+        return kwargs["frame_idx"], obj_ids, self._logits(obj_ids)
+
+    def propagate_in_video(self, inference_state):
+        self.calls.append(("propagate", inference_state))
+        for frame in range(self.num_frames):
+            if frame == self.fail_at:
+                raise RuntimeError("out of memory")
+            yield frame, [1, 2], self._logits([1, 2])
+
+    def reset_state(self, inference_state):
+        self.calls.append(("reset", inference_state))
+
+
+def _install_fake_video_sam2(monkeypatch, predictor):
+    _install_fake_sam2(monkeypatch, _make_torch())
+    build_calls = []
+
+    def build_sam2_video_predictor(model_cfg, checkpoint, device=None):
+        build_calls.append((model_cfg, checkpoint, device))
+        return predictor
+
+    sys.modules[
+        "sam2.build_sam"
+    ].build_sam2_video_predictor = build_sam2_video_predictor
+    return build_calls
+
+
+def _object_masks(*obj_ids):
+    masks = np.zeros((len(obj_ids), 1, 2, 4), dtype=bool)
+    for i, obj_id in enumerate(obj_ids):
+        masks[i, 0, 0, :obj_id] = True
+    return masks
+
+
+class TestPatchTorchJit:
+    """SAM2 needs ``torch.jit.script``; newer torch has dropped it."""
+
+    def test_a_missing_script_becomes_the_identity(self, monkeypatch):
+        torch_mod = _make_torch()
+        torch_mod.jit = types.SimpleNamespace()
+        monkeypatch.setitem(sys.modules, "torch", torch_mod)
+        srv._patch_torch_jit()
+        module = object()
+        assert torch_mod.jit.script(module) is module
+
+    def test_an_existing_script_is_left_alone(self, monkeypatch):
+        torch_mod = _make_torch()
+        real = object()
+        torch_mod.jit = types.SimpleNamespace(script=real)
+        monkeypatch.setitem(sys.modules, "torch", torch_mod)
+        srv._patch_torch_jit()
+        assert torch_mod.jit.script is real
+
+    def test_load_applies_the_patch(self, monkeypatch):
+        torch_mod = _make_torch()
+        torch_mod.jit = types.SimpleNamespace()
+        _install_fake_sam2(monkeypatch, torch_mod)
+        srv._Session().load("ckpt", "cfg")
+        assert hasattr(torch_mod.jit, "script")
+
+
+# ======================================================== server: predict
+class TestServerSessionPredict:
+    """The token-guarded image predict that Crop Anything uses."""
+
+    def _loaded(self, monkeypatch):
+        _install_fake_sam2(monkeypatch, _make_torch())
+        session = srv._Session()
+        session.load("cfg", "ckpt")
+        return session
+
+    def test_an_image_is_encoded_and_takes_the_token(self, monkeypatch):
+        session = self._loaded(monkeypatch)
+        image = np.zeros((4, 4, 3), np.uint8)
+        box = np.array([0, 0, 2, 2], np.float32)
+        out = session.predict(7, image=image, box=box, multimask_output=False)
+
+        assert session.predictor.image is image
+        assert session.image_token == 7
+        call = session.predictor.calls[-1]
+        assert call["box"] is box
+        assert call["point_coords"] is None
+        assert call["multimask_output"] is False
+        np.testing.assert_array_equal(out["masks"], _expected_masks(1))
+        assert out["scores"].dtype == np.float32
+
+    def test_the_same_token_reuses_the_encoded_image(self, monkeypatch):
+        session = self._loaded(monkeypatch)
+        image = np.zeros((4, 4, 3), np.uint8)
+        session.predict(7, image=image)
+        session.predictor.image = "untouched"
+        out = session.predict(7, point_coords=[[1, 1]], point_labels=[1])
+        assert session.predictor.image == "untouched"
+        np.testing.assert_array_equal(out["masks"], _expected_masks(3))
+
+    @pytest.mark.parametrize("token", [8, None])
+    def test_another_token_is_stale(self, monkeypatch, token):
+        session = self._loaded(monkeypatch)
+        session.predict(7, image=np.zeros((4, 4, 3), np.uint8))
+        calls = len(session.predictor.calls)
+        assert session.predict(token) == {"stale": True}
+        assert len(session.predictor.calls) == calls
+
+    def test_segment_invalidates_the_token(self, monkeypatch):
+        session = self._loaded(monkeypatch)
+        session.predict(7, image=np.zeros((4, 4, 3), np.uint8))
+        session.segment(np.ones((4, 4, 3), np.uint8), [[1, 1]], [1])
+        assert session.predict(7) == {"stale": True}
+
+    def test_predict_before_any_image_is_stale(self, monkeypatch):
+        session = self._loaded(monkeypatch)
+        assert session.predict(1) == {"stale": True}
+
+
+# ========================================================== server: video
+class TestServerSessionVideo:
+    """The video predictor ops, keyed by the token of the loaded video."""
+
+    def _loaded(self, monkeypatch, num_frames=3):
+        predictor = _FakeVideoPredictor(num_frames)
+        build_calls = _install_fake_video_sam2(monkeypatch, predictor)
+        session = srv._Session()
+        assert session.load("ckpt", "cfg", mode="video") == "cpu"
+        return session, predictor, build_calls
+
+    def test_video_mode_builds_only_the_video_predictor(self, monkeypatch):
+        session, predictor, build_calls = self._loaded(monkeypatch)
+        assert session.video_predictor is predictor
+        assert session.predictor is None
+        assert build_calls == [("cfg", "ckpt", "cpu")]
+
+    def test_init_state_records_the_video_and_its_token(self, monkeypatch):
+        session, predictor, _ = self._loaded(monkeypatch, num_frames=5)
+        assert session.init_state("/frames", 3) == {
+            "ok": True,
+            "num_frames": 5,
+        }
+        assert session.video_token == 3
+        assert predictor.calls == [("init_state", "/frames")]
+
+    def test_a_failed_init_leaves_no_usable_state(self, monkeypatch):
+        session, predictor, _ = self._loaded(monkeypatch)
+        session.init_state("/a", 1)
+
+        def refuse(path):
+            raise RuntimeError("no images found")
+
+        predictor.init_state = refuse
+        with pytest.raises(RuntimeError, match="no images"):
+            session.init_state("/b", 2)
+        with pytest.raises(RuntimeError, match="replaced or never"):
+            session.reset_state(1)
+
+    def test_add_returns_bool_masks_for_the_prompted_object(self, monkeypatch):
+        session, predictor, _ = self._loaded(monkeypatch)
+        session.init_state("/frames", 3)
+        out = session.add_new_points_or_box(
+            3, 1, 2, points=[[1, 1]], labels=[1]
+        )
+        assert out["frame_idx"] == 1
+        assert out["obj_ids"] == [2]
+        assert out["masks"].dtype == np.bool_
+        np.testing.assert_array_equal(out["masks"], _object_masks(2))
+        _, state, kwargs = predictor.calls[-1]
+        assert state["path"] == "/frames"
+        assert kwargs == {
+            "frame_idx": 1,
+            "obj_id": 2,
+            "points": [[1, 1]],
+            "labels": [1],
+            "box": None,
+        }
+
+    def test_a_stale_token_is_refused(self, monkeypatch):
+        session, _, _ = self._loaded(monkeypatch)
+        session.init_state("/frames", 3)
+        with pytest.raises(RuntimeError, match="replaced or never"):
+            session.add_new_points_or_box(4, 0, 1)
+
+    def test_propagate_yields_every_frame(self, monkeypatch):
+        session, _, _ = self._loaded(monkeypatch)
+        session.init_state("/frames", 3)
+        frames = list(session.propagate(3))
+        assert [f["frame_idx"] for f in frames] == [0, 1, 2]
+        for frame in frames:
+            assert frame["obj_ids"] == [1, 2]
+            np.testing.assert_array_equal(frame["masks"], _object_masks(1, 2))
+
+    def test_reset_state_reaches_the_predictor(self, monkeypatch):
+        session, predictor, _ = self._loaded(monkeypatch)
+        session.init_state("/frames", 3)
+        assert session.reset_state(3) == {"ok": True}
+        assert predictor.calls[-1][0] == "reset"
+
+
+class TestServerVideoDispatch:
+    """The video ops through ``main()``, including the streaming one."""
+
+    def test_a_video_session_round_trip(self, monkeypatch):
+        predictor = _FakeVideoPredictor(num_frames=2)
+        _install_fake_video_sam2(monkeypatch, predictor)
+        replies = _run_server(
+            monkeypatch,
+            {
+                "op": "load",
+                "checkpoint": "k",
+                "model_cfg": "c",
+                "mode": "video",
+            },
+            {"op": "init_state", "video_path": "/frames", "token": 5},
+            {
+                "op": "add_new_points_or_box",
+                "token": 5,
+                "frame_idx": 0,
+                "obj_id": 1,
+                "box": np.array([0, 0, 1, 1], np.float32),
+            },
+            {"op": "propagate", "token": 5},
+            {"op": "reset_state", "token": 5},
+            {"op": "ping"},
+        )
+        assert replies[0] == {"ok": True, "device": "cpu"}
+        assert replies[1] == {"ok": True, "num_frames": 2}
+        assert replies[2]["obj_ids"] == [1]
+        # propagate: one reply per frame, then the terminator.
+        assert [r["frame_idx"] for r in replies[3:5]] == [0, 1]
+        assert replies[5] == {"done": True}
+        assert replies[6] == {"ok": True}
+        assert replies[7] == {"ok": True, "device": "cpu"}
+
+    def test_a_failure_mid_stream_ends_it_with_an_error(self, monkeypatch):
+        predictor = _FakeVideoPredictor(num_frames=3)
+        predictor.fail_at = 1
+        _install_fake_video_sam2(monkeypatch, predictor)
+        replies = _run_server(
+            monkeypatch,
+            {
+                "op": "load",
+                "checkpoint": "k",
+                "model_cfg": "c",
+                "mode": "video",
+            },
+            {"op": "init_state", "video_path": "/frames", "token": 5},
+            {"op": "propagate", "token": 5},
+            {"op": "ping"},
+        )
+        assert replies[2]["frame_idx"] == 0
+        assert replies[3]["error"] == "RuntimeError: out of memory"
+        # The server is still alive.
+        assert replies[4] == {"ok": True, "device": "cpu"}
+
+    def test_propagate_on_a_replaced_video_is_an_error(self, monkeypatch):
+        _install_fake_video_sam2(monkeypatch, _FakeVideoPredictor())
+        replies = _run_server(
+            monkeypatch,
+            {
+                "op": "load",
+                "checkpoint": "k",
+                "model_cfg": "c",
+                "mode": "video",
+            },
+            {"op": "init_state", "video_path": "/frames", "token": 5},
+            {"op": "propagate", "token": 4},
+        )
+        assert replies[2]["error"].startswith("RuntimeError:")
+        assert "replaced or never" in replies[2]["error"]
+
+    def test_predict_dispatch_reports_a_stale_image(self, monkeypatch):
+        _install_fake_sam2(monkeypatch, _make_torch())
+        replies = _run_server(
+            monkeypatch,
+            {"op": "load", "checkpoint": "k", "model_cfg": "c"},
+            {"op": "predict", "token": 1, "image": np.zeros((4, 4, 3))},
+            {"op": "predict", "token": 2},
+        )
+        np.testing.assert_array_equal(replies[1]["masks"], _expected_masks(3))
+        assert replies[2] == {"stale": True}
+
+
+# ===================================================== worker: new requests
+class TestWorkerPredictAndVideo:
+    """The worker side of predict and of the video ops."""
+
+    def test_predict_coerces_prompts_and_omits_a_missing_image(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            return {"masks": np.ones((1, 2, 2), bool), "scores": np.ones(1)}
+
+        worker = worker_mod.Sam2Worker()
+        worker._proc = _FakeProc(handler)
+        masks, scores = worker.predict(4, box=[0, 0, 1, 1], multimask_output=0)
+        request = seen[0]
+        assert request["op"] == "predict"
+        assert request["token"] == 4
+        assert request["image"] is None
+        assert request["point_coords"] is None
+        assert request["box"].dtype == np.float32
+        assert request["multimask_output"] is False
+        assert masks.shape == (1, 2, 2)
+
+    def test_predict_returns_none_when_the_image_is_stale(self):
+        worker = worker_mod.Sam2Worker()
+        worker._proc = _FakeProc(lambda request: {"stale": True})
+        assert worker.predict(4) is None
+
+    def test_video_requests_carry_the_token(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            if request["op"] == "init_state":
+                return {"ok": True, "num_frames": 6}
+            if request["op"] == "add_new_points_or_box":
+                return {"frame_idx": 2, "obj_ids": [3], "masks": "m"}
+            return {"ok": True}
+
+        worker = worker_mod.Sam2Worker("video")
+        worker._proc = _FakeProc(handler)
+        assert worker.init_state("/frames", 9) == 6
+        assert worker.add_new_points_or_box(
+            9, np.int64(2), np.int64(3), points=[[1, 2]], labels=[1]
+        ) == (2, [3], "m")
+        worker.reset_state(9)
+        assert [r["op"] for r in seen] == [
+            "init_state",
+            "add_new_points_or_box",
+            "reset_state",
+        ]
+        add = seen[1]
+        assert type(add["frame_idx"]) is int
+        assert type(add["obj_id"]) is int
+        assert add["points"].dtype == np.float32
+        assert add["labels"].dtype == np.int32
+        assert add["box"] is None
+        assert {r["token"] for r in seen} == {9}
+
+    def _streaming_worker(self, frames, tail=None):
+        def handler(request):
+            if request["op"] == "propagate":
+                replies = [
+                    {"frame_idx": i, "obj_ids": [1], "masks": i}
+                    for i in range(frames)
+                ]
+                return replies + [tail or {"done": True}]
+            return {"ok": True, "device": "cpu"}
+
+        worker = worker_mod.Sam2Worker("video")
+        worker._proc = _FakeProc(handler)
+        return worker
+
+    def test_propagate_yields_each_frame_until_done(self):
+        worker = self._streaming_worker(3)
+        assert list(worker.propagate(1)) == [
+            (0, [1], 0),
+            (1, [1], 1),
+            (2, [1], 2),
+        ]
+        # The pipe is free again.
+        assert worker._request({"op": "ping"})["device"] == "cpu"
+
+    def test_an_abandoned_stream_is_drained(self):
+        worker = self._streaming_worker(4)
+        stream = worker.propagate(1)
+        assert next(stream)[0] == 0
+        stream.close()
+        # The remaining frames were read off, so the next reply is the ping.
+        assert worker._request({"op": "ping"}) == {"ok": True, "device": "cpu"}
+
+    def test_an_error_ends_the_stream_as_sam2_unavailable(self):
+        worker = self._streaming_worker(
+            1, tail={"error": "RuntimeError: out of memory"}
+        )
+        stream = worker.propagate(1)
+        assert next(stream)[0] == 0
+        with pytest.raises(worker_mod.Sam2Unavailable, match="out of memory"):
+            next(stream)
+        assert worker._request({"op": "ping"})["ok"] is True
+
+    def test_a_server_dying_mid_stream_stops_the_worker(self):
+        worker = worker_mod.Sam2Worker("video")
+        worker._proc = _FakeProc(
+            lambda request: [{"frame_idx": 0, "obj_ids": [1], "masks": 0}]
+        )
+        stream = worker.propagate(1)
+        next(stream)
+        with pytest.raises(worker_mod.Sam2Unavailable, match="exited"):
+            next(stream)
+        assert worker._proc is None
+
+    def test_a_stream_needs_a_running_worker(self):
+        worker = worker_mod.Sam2Worker("video")
+        with pytest.raises(worker_mod.Sam2Unavailable, match="not running"):
+            list(worker.propagate(1))
+
+    def test_a_broken_pipe_on_a_stream_stops_the_worker(self):
+        worker = worker_mod.Sam2Worker("video")
+        proc = _FakeProc()
+        proc.stdin.fail_on_write = BrokenPipeError("gone")
+        worker._proc = proc
+        with pytest.raises(worker_mod.Sam2Unavailable, match="Lost contact"):
+            list(worker.propagate(1))
+        assert worker._proc is None
+
+
+class _RecordingWorker:
+    """Stands in for a worker behind the predictor proxies."""
+
+    def __init__(self, stale_once=False):
+        self.device = "cuda"
+        self.predicts = []
+        self.stale_once = stale_once
+        self.video_calls = []
+
+    def predict(self, token, image=None, **kwargs):
+        self.predicts.append((token, image, kwargs))
+        if image is None and self.stale_once:
+            self.stale_once = False
+            return None
+        return np.ones((1, 2, 2), bool), np.array([0.5], np.float32)
+
+    def init_state(self, video_path, token):
+        self.video_calls.append(("init_state", video_path, token))
+        return 4
+
+    def add_new_points_or_box(self, token, frame_idx, obj_id, **kwargs):
+        self.video_calls.append(("add", token, frame_idx, obj_id, kwargs))
+        return frame_idx, [obj_id], "masks"
+
+    def propagate(self, token):
+        self.video_calls.append(("propagate", token))
+        return iter([(0, [1], "m0")])
+
+    def reset_state(self, token):
+        self.video_calls.append(("reset", token))
+
+
+class TestPredictorProxies:
+    """The proxies give the worker SAM2's own predictor API."""
+
+    def test_predict_before_set_image_is_refused(self):
+        proxy = worker_mod.Sam2ImagePredictorProxy(_RecordingWorker())
+        with pytest.raises(RuntimeError, match="set_image"):
+            proxy.predict(box=[0, 0, 1, 1])
+
+    def test_the_image_is_sent_once_then_named_by_its_token(self):
+        worker = _RecordingWorker()
+        proxy = worker_mod.Sam2ImagePredictorProxy(worker)
+        assert proxy.device == "cuda"
+        image = np.zeros((4, 4, 3), np.uint8)
+        proxy.set_image(image)
+        masks, scores, low_res = proxy.predict(
+            point_coords=[[1, 1]], point_labels=[1]
+        )
+        proxy.predict(box=[0, 0, 1, 1], multimask_output=False)
+
+        (token1, sent1, kw1), (token2, sent2, kw2) = worker.predicts
+        np.testing.assert_array_equal(sent1, image)
+        assert sent2 is None
+        assert token1 == token2
+        assert kw1["point_coords"] == [[1, 1]]
+        assert kw2 == {
+            "point_coords": None,
+            "point_labels": None,
+            "box": [0, 0, 1, 1],
+            "multimask_output": False,
+        }
+        assert low_res is None
+        assert masks.shape == (1, 2, 2)
+        assert scores.dtype == np.float32
+
+    def test_setting_an_identical_image_keeps_the_token(self):
+        worker = _RecordingWorker()
+        proxy = worker_mod.Sam2ImagePredictorProxy(worker)
+        proxy.set_image(np.zeros((4, 4, 3), np.uint8))
+        proxy.predict()
+        proxy.set_image(np.zeros((4, 4, 3), np.uint8))
+        proxy.predict()
+        assert [image is None for _, image, _ in worker.predicts] == [
+            False,
+            True,
+        ]
+
+    @pytest.mark.parametrize(
+        "second",
+        [
+            np.ones((4, 4, 3), np.uint8),
+            np.zeros((4, 4, 3), np.float32),
+            np.zeros((2, 2, 3), np.uint8),
+        ],
+    )
+    def test_a_different_image_is_sent_under_a_new_token(self, second):
+        worker = _RecordingWorker()
+        proxy = worker_mod.Sam2ImagePredictorProxy(worker)
+        proxy.set_image(np.zeros((4, 4, 3), np.uint8))
+        proxy.predict()
+        proxy.set_image(second)
+        proxy.predict()
+        (token1, _, _), (token2, sent2, _) = worker.predicts
+        assert token2 != token1
+        np.testing.assert_array_equal(sent2, second)
+
+    def test_a_stale_image_is_sent_again(self):
+        worker = _RecordingWorker()
+        proxy = worker_mod.Sam2ImagePredictorProxy(worker)
+        image = np.zeros((4, 4, 3), np.uint8)
+        proxy.set_image(image)
+        proxy.predict()
+        worker.stale_once = True
+        masks, _, _ = proxy.predict()
+        sent = [sent for _, sent, _ in worker.predicts]
+        assert sent[0] is not None
+        assert sent[1] is None
+        np.testing.assert_array_equal(sent[2], image)
+        assert masks.shape == (1, 2, 2)
+
+    def test_the_video_proxy_threads_the_state_token(self):
+        worker = _RecordingWorker()
+        proxy = worker_mod.Sam2VideoPredictorProxy(worker)
+        assert proxy.device == "cuda"
+        state = proxy.init_state(tmp := "/frames")
+        assert state.num_frames == 4
+        assert proxy.add_new_points_or_box(
+            inference_state=state, frame_idx=1, obj_id=2, box=[0, 0, 1, 1]
+        ) == (1, [2], "masks")
+        assert list(proxy.propagate_in_video(state)) == [(0, [1], "m0")]
+        proxy.reset_state(state)
+        assert worker.video_calls[0] == ("init_state", tmp, state.token)
+        assert worker.video_calls[1] == (
+            "add",
+            state.token,
+            1,
+            2,
+            {"points": None, "labels": None, "box": [0, 0, 1, 1]},
+        )
+        assert worker.video_calls[2:] == [
+            ("propagate", state.token),
+            ("reset", state.token),
+        ]
+
+    def test_every_video_gets_a_fresh_token(self):
+        proxy = worker_mod.Sam2VideoPredictorProxy(_RecordingWorker())
+        assert proxy.init_state("/a").token != proxy.init_state("/b").token
 
 
 # =============================================== sam2_mp4: fake OpenCV
@@ -1522,9 +2140,7 @@ class TestTifToMp4Ffmpeg:
             str(temp_dir / f"frame_{i:06d}.png") for i in range(3)
         ]
         # Frame i of the stack was written to frame_00000i.png, in order.
-        for (_, written), source in zip(
-            fake_cv2.imwrites, data, strict=True
-        ):
+        for (_, written), source in zip(fake_cv2.imwrites, data, strict=True):
             np.testing.assert_array_equal(written, _bgr(source))
         assert not temp_dir.exists()
 
@@ -1638,7 +2254,9 @@ class TestTifToMp4Entrypoint:
             lambda *args: calls.append(args) or "ff",
         )
         mp4.tif_to_mp4(tmp_path / "m.tif", use_ffmpeg=True)
-        assert calls == [(tmp_path / "m.tif", tmp_path / "m.mp4", 10, 17, True)]
+        assert calls == [
+            (tmp_path / "m.tif", tmp_path / "m.mp4", 10, 17, True)
+        ]
 
     def test_end_to_end_with_a_real_tiff_and_a_fake_writer(
         self, tmp_path, fake_cv2
@@ -1663,9 +2281,12 @@ class TestTifToMp4Entrypoint:
             # Each frame is stretched against its own min/max.
             assert (written.min(), written.max()) == (0, 254)
             # The brightest source pixel is the brightest written pixel.
-            assert written[..., 0][np.unravel_index(
-                np.argmax(source), source.shape
-            )] == 254
+            assert (
+                written[..., 0][
+                    np.unravel_index(np.argmax(source), source.shape)
+                ]
+                == 254
+            )
             brightest.append(int(np.argmax(source)))
         # The four frames really are four different pictures.
         assert len({f[..., 0].tobytes() for f in writer.frames}) == 4
