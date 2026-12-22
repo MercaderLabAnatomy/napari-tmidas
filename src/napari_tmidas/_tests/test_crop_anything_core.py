@@ -11,7 +11,6 @@ model initialisation stubbed out.
 
 import os
 import sys
-import types
 
 import numpy as np
 import pytest
@@ -67,48 +66,6 @@ def loaded(processor, tmp_path):
         segmentation, name="Segmentation (scene.tif)"
     )
     return processor
-
-
-class TestGetDevice:
-    """torch is an optional dependency, so drive the branches with a stub."""
-
-    def _torch(self, cuda=False, mps=False):
-        stub = types.SimpleNamespace()
-        stub.device = lambda name: f"device:{name}"
-        stub.cuda = types.SimpleNamespace(
-            is_available=lambda: cuda,
-            get_device_name=lambda: "Stub GPU",
-        )
-        stub.backends = types.SimpleNamespace(
-            mps=types.SimpleNamespace(is_available=lambda: mps)
-        )
-        return stub
-
-    def test_prefers_cuda_on_linux(self, monkeypatch):
-        monkeypatch.setattr(ca.sys, "platform", "linux")
-        monkeypatch.setattr(ca, "torch", self._torch(cuda=True))
-        assert ca.get_device() == "device:cuda"
-
-    def test_falls_back_to_cpu_on_linux(self, monkeypatch):
-        monkeypatch.setattr(ca.sys, "platform", "linux")
-        monkeypatch.setattr(ca, "torch", self._torch(cuda=False))
-        assert ca.get_device() == "device:cpu"
-
-    def test_prefers_mps_on_macos(self, monkeypatch):
-        monkeypatch.setattr(ca.sys, "platform", "darwin")
-        monkeypatch.setattr(ca, "torch", self._torch(mps=True))
-        assert ca.get_device() == "device:mps"
-
-    def test_macos_without_mps_uses_cpu(self, monkeypatch):
-        monkeypatch.setattr(ca.sys, "platform", "darwin")
-        monkeypatch.setattr(ca, "torch", self._torch(mps=False))
-        assert ca.get_device() == "device:cpu"
-
-    def test_macos_ignores_cuda(self, monkeypatch):
-        # A CUDA build on darwin must still not be selected.
-        monkeypatch.setattr(ca.sys, "platform", "darwin")
-        monkeypatch.setattr(ca, "torch", self._torch(cuda=True, mps=False))
-        assert ca.get_device() == "device:cpu"
 
 
 class TestInitialState:

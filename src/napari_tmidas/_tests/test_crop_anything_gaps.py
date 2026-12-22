@@ -12,7 +12,6 @@ import os
 import sys
 import threading
 import time
-import types
 
 import numpy as np
 import pytest
@@ -53,25 +52,6 @@ class FakeTensor:
 
     def numpy(self):
         return self.array
-
-
-class NullContext:
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc_info):
-        return False
-
-
-def make_torch_stub():
-    stub = types.SimpleNamespace()
-    stub.float32 = "float32"
-    stub.inference_mode = lambda *args, **kwargs: NullContext()
-    stub.autocast = lambda *args, **kwargs: NullContext()
-    stub.cuda = types.SimpleNamespace(
-        OutOfMemoryError=MemoryError, is_available=lambda: False
-    )
-    return stub
 
 
 class ImagePredictor:
@@ -144,10 +124,9 @@ def layer_names(viewer):
 def processor(make_napari_viewer, monkeypatch):
     def fake_init(self):
         self.predictor = None
-        self.device = types.SimpleNamespace(type="cpu")
+        self.device = "cpu"
 
     monkeypatch.setattr(ca.BatchCropAnything, "_initialize_sam2", fake_init)
-    monkeypatch.setattr(ca, "torch", make_torch_stub())
     return ca.BatchCropAnything(make_napari_viewer())
 
 

@@ -19,32 +19,18 @@ Batch Crop Anything will automatically create a dedicated SAM2 environment when 
 
 ### SAM2 Setup
 
-SAM2 is automatically downloaded and installed in an isolated environment on first use. However, you must manually install ffmpeg:
+SAM2 is installed on first use, after you confirm, into its own environment at
+`~/.napari-tmidas/envs/sam2-env` (built with uv): PyTorch, SAM2 and the large
+model checkpoint (~850 MB). napari's own environment never needs PyTorch: SAM2
+runs in a separate worker process that uses that environment, started when the
+widget opens and kept running for the rest of the session. No ffmpeg is needed.
 
-```bash
-# Linux (usually pre-installed)
-sudo apt-get install ffmpeg
+The environment installs the newest PyTorch. SAM2 calls `torch.jit.script`,
+which recent PyTorch releases no longer provide; the worker substitutes a
+no-op for it, so SAM2 runs uncompiled with the same results.
 
-# macOS
-brew install ffmpeg
-
-# Or via conda
-mamba install -c conda-forge ffmpeg
-```
-
-#### Using an Existing SAM2 Installation (Legacy)
-
-If you already have SAM2 installed (from a previous version), you can use it by setting the `SAM2_PATH` environment variable:
-
-```bash
-export SAM2_PATH=/path/to/your/sam2
-```
-
-The plugin will automatically detect and use this installation instead of creating a new isolated environment. To switch back to the isolated environment, simply unset the variable:
-
-```bash
-unset SAM2_PATH
-```
+`SAM2_PATH`, which pointed earlier versions at an existing SAM2 checkout, is no
+longer used; the dedicated environment is created even when it is set.
 
 ## Quick Start
 
@@ -167,29 +153,31 @@ Each cropped region is:
 
 ## Advanced Features
 
-### Video Conversion (3D Mode)
+### Video Frames (3D Mode)
 
-For 3D/4D processing, the plugin converts image stacks to MP4 format:
-- **Automatic**: Conversion happens on first load
-- **Cached**: MP4 files are reused if they exist
+For 3D/4D processing, SAM2's video predictor is given the stack as a temporary
+folder of JPEG frames:
+- **Per-frame scaling**: each frame is scaled to 8-bit on its own
+- **Temporary**: the folder is deleted once SAM2 has loaded the frames;
+  nothing is written next to your images
 - **4D Handling**: TZYX data is projected to TYX using maximum intensity projection
 
 ### GPU Acceleration
 
-Device selection is automatic:
+Device selection is automatic, in the SAM2 worker:
 - **NVIDIA GPU**: CUDA (if available)
 - **Apple Silicon**: MPS (Metal Performance Shaders)
 - **CPU**: Fallback for all systems
 
-Check console output to see which device is active.
+The status bar shows the active device (e.g. "Initialized SAM2 Image Predictor
+on cuda"). To force the CPU, start napari with `CUDA_VISIBLE_DEVICES=""`.
 
 ### Error Handling
 
 If SAM2 initialization fails:
 - Images still load without automatic segmentation
 - You can still use manual annotation tools
-- Check console for detailed error messages
-- Verify SAM2_PATH environment variable if needed
+- Check console for detailed error messages (the SAM2 worker logs there too)
 
 ## Troubleshooting
 
@@ -207,15 +195,15 @@ If SAM2 initialization fails:
 **Solutions:**
 - Check console output for error messages
 - Try reducing image size or resolution
-- Enable CPU mode: `torch.device('cpu')`
+- Force CPU mode: start napari with `CUDA_VISIBLE_DEVICES=""`
 
 ### Memory errors on GPU
 
 **Solutions:**
 - Reduce image dimensions
-- Switch to CPU mode
+- Switch to CPU mode (`CUDA_VISIBLE_DEVICES=""`)
 - Close other GPU-intensive applications
-- Clear GPU cache: `torch.cuda.empty_cache()`
+- Restart napari to free the SAM2 worker's GPU memory
 
 ### Slow 3D processing
 
