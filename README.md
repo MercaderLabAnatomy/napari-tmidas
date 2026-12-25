@@ -57,7 +57,7 @@ napari-tmidas is a free, open-source plugin for the [napari](https://napari.org)
 
 
 Supports Python 3.11–3.13; commands below use Python 3.12. We recommend installing with [uv](https://docs.astral.sh/uv/), which downloads Python for you — no conda needed.
-#### 1. Install uv (one-time; Windows: see Installation below)
+#### 1. Install uv (one-time)
 ```sh
 curl -LsSf https://astral.sh/uv/install.sh | sh 
 ```
@@ -114,24 +114,21 @@ Then find napari-tmidas in the **Plugins** menu. [Watch video tutorials →](htt
 
 ## 💻 Installation
 
+napari-tmidas runs on Linux and macOS with Python 3.11–3.13. Windows is not supported.
+
 ### Recommended: uv
 
 **1. Install uv** (one-time). Close and reopen your terminal afterwards so `uv` is on your `PATH`.
 
-#### macOS / Linux
 ```sh
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
-#### Windows (PowerShell)
-```sh
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-```
 
-**2. Create an environment and install napari with the plugin.** uv downloads Python 3.12 if you don't have it. On Windows (PowerShell), write `$HOME\napari-tmidas-env` wherever these commands say `~/napari-tmidas-env`.
+**2. Create an environment and install napari with the plugin.** uv downloads Python 3.12 if you don't have it.
 
 ```sh
 uv venv --python 3.12 ~/napari-tmidas-env
-source ~/napari-tmidas-env/bin/activate      # Windows: $HOME\napari-tmidas-env\Scripts\activate
+source ~/napari-tmidas-env/bin/activate
 uv pip install "napari[all]" napari-tmidas
 ```
 
@@ -143,7 +140,7 @@ uv pip install "napari[all]" napari-tmidas
 **3. Start napari** whenever you want to use it: activate the environment, then run `napari`.
 
 ```sh
-source ~/napari-tmidas-env/bin/activate      # Windows: $HOME\napari-tmidas-env\Scripts\activate
+source ~/napari-tmidas-env/bin/activate
 napari
 ```
 
@@ -152,7 +149,7 @@ napari
 Activate the environment, then upgrade the package:
 
 ```sh
-source ~/napari-tmidas-env/bin/activate      # Windows: $HOME\napari-tmidas-env\Scripts\activate
+source ~/napari-tmidas-env/bin/activate
 
 # Installed from PyPI (standard installation)
 uv pip install --upgrade napari-tmidas
