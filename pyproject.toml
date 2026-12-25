@@ -75,9 +75,12 @@ test = [
     "pytest-timeout",
     "napari",
 ]
+lint = [
+    "ruff",
+]
 dev = [
     {include-group = "test"},
-    "ruff",
+    {include-group = "lint"},
 ]
 
 [tool.uv]
@@ -118,7 +121,7 @@ write_to = "src/napari_tmidas/_version.py"
 
 [tool.black]
 line-length = 79
-target-version = ['py310']
+target-version = ['py311']
 
 [tool.ruff]
 line-length = 79
@@ -149,6 +152,7 @@ exclude = [
     ".mypy_cache",
     ".pants.d",
     ".ruff_cache",
+    ".specify",  # scripts managed by the Specify CLI
     ".svn",
     ".tox",
     ".venv",
@@ -163,7 +167,7 @@ exclude = [
     "*_vendor*",
 ]
 
-target-version = "py38"
+target-version = "py311"
 fix = true
 
 [tool.pytest.ini_options]

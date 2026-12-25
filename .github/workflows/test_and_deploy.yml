@@ -32,6 +32,19 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  lint:
+    name: ruff
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.2.0
+      # Only the lint group, so the job installs ruff and nothing else, in the
+      # version uv.lock pins. --no-fix because pyproject.toml sets fix = true.
+      - name: Ruff
+        run: uv run --locked --only-group lint ruff check --no-fix --output-format github .
+
   test:
     name: ${{ matrix.platform }} py${{ matrix.python-version }}
     runs-on: ${{ matrix.platform }}
