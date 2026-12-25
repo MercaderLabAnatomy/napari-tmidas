@@ -61,11 +61,11 @@ class SAM2EnvironmentManager(BaseEnvironmentManager):
             [
                 env_python,
                 "-c",
-                "import torch; import torchvision; import sam2; "
+                ("import torch; import torchvision; import sam2; "
                 "print('PyTorch version:', torch.__version__); "
                 "print('Torchvision version:', torchvision.__version__); "
                 "print('CUDA available:', torch.cuda.is_available()); "
-                "print('SAM2 version:', sam2.__version__ if hasattr(sam2, '__version__') else 'installed')",
+                "print('SAM2 version:', sam2.__version__ if hasattr(sam2, '__version__') else 'installed')"),
             ]
         )
 

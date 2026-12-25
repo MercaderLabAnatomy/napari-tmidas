@@ -10,11 +10,11 @@ import skimage.util
 import tifffile
 
 from napari_tmidas.processing_functions.skimage_filters import (
+    _stream_remove_small_labels,
     adaptive_threshold_bright,
     convert_to_uint8,
     equalize_histogram,
     invert_image,
-    _stream_remove_small_labels,
     percentile_threshold,
     remove_small_objects,
     resize_image_fixed_yx,
@@ -839,7 +839,7 @@ def _write_ome_zarr(path, data, scale):
                         "type": "scale",
                         "scale": [
                             value * (2**level if name in "yx" else 1)
-                            for name, value in zip(names, base_scale)
+                            for name, value in zip(names, base_scale, strict=False)
                         ],
                     }
                 ]

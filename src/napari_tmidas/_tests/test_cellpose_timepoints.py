@@ -1,7 +1,7 @@
+import glob
 import importlib
 import json
 import sys
-import glob
 
 import numpy as np
 import pytest
@@ -9,7 +9,6 @@ import tifffile
 import zarr
 
 from napari_tmidas._registry import BatchProcessingRegistry
-
 
 cellpose_mod = importlib.import_module(
     "napari_tmidas.processing_functions.cellpose_segmentation"

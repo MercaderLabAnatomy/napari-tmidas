@@ -698,7 +698,7 @@ class TestStreamingSegmentation:
         assert os.path.exists(written)
         assert tifffile.imread(written).shape == (2, 4, 3, 3)
         # The scratch buffer must not survive the call.
-        assert not [p for p in tmp_path.glob("scratch/.convpaint-*")]
+        assert not list(tmp_path.glob("scratch/.convpaint-*"))
 
     def test_non_dedicated_stream_uses_the_in_process_segmenter(
         self, tmp_path, monkeypatch

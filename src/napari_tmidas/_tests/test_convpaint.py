@@ -3,7 +3,9 @@ import numpy as np
 import pytest
 
 from napari_tmidas._registry import BatchProcessingRegistry
-from napari_tmidas.processing_functions import discover_and_load_processing_functions
+from napari_tmidas.processing_functions import (
+    discover_and_load_processing_functions,
+)
 
 
 class TestConvpaintPrediction:
@@ -13,7 +15,7 @@ class TestConvpaintPrediction:
         """Test that convpaint function is registered."""
         # Ensure processing functions are loaded
         discover_and_load_processing_functions()
-        
+
         functions = BatchProcessingRegistry.list_functions()
         assert "Convpaint Prediction" in functions
 
@@ -21,7 +23,7 @@ class TestConvpaintPrediction:
         """Test convpaint function has correct parameters."""
         # Ensure processing functions are loaded
         discover_and_load_processing_functions()
-        
+
         func_info = BatchProcessingRegistry.get_function_info(
             "Convpaint Prediction"
         )
@@ -46,7 +48,7 @@ class TestConvpaintPrediction:
         """Test output_type has correct options."""
         # Ensure processing functions are loaded
         discover_and_load_processing_functions()
-        
+
         func_info = BatchProcessingRegistry.get_function_info(
             "Convpaint Prediction"
         )
@@ -310,12 +312,12 @@ class TestConvpaintBatching:
         """Test z_batch_size parameter validation."""
         # Ensure processing functions are loaded
         discover_and_load_processing_functions()
-        
+
         func_info = BatchProcessingRegistry.get_function_info(
             "Convpaint Prediction"
         )
         params = func_info["parameters"]
-        
+
         assert "z_batch_size" in params
         assert params["z_batch_size"]["min"] == 0  # 0 = disabled
         assert params["z_batch_size"]["max"] == 200
@@ -326,23 +328,24 @@ class TestConvpaintBatching:
         from napari_tmidas.processing_functions.convpaint_prediction import (
             _process_zyx_in_batches,
         )
-        
+
         assert callable(_process_zyx_in_batches)
 
     def test_batching_output_shape(self):
         """Test that batching preserves output shape."""
+        from unittest.mock import patch
+
         from napari_tmidas.processing_functions.convpaint_prediction import (
             _process_zyx_in_batches,
         )
-        from unittest.mock import MagicMock, patch
-        
+
         # Create a mock 3D image (50 Z-planes)
         image = np.random.randint(0, 255, (50, 100, 100), dtype=np.uint8)
-        
+
         # Mock the segmentation functions to return simple labels
         def mock_segment(img, *args, **kwargs):
             return np.ones(img.shape, dtype=np.uint32)
-        
+
         with patch(
             'napari_tmidas.processing_functions.convpaint_prediction.run_convpaint_in_env',
             side_effect=mock_segment
@@ -355,32 +358,33 @@ class TestConvpaintBatching:
                 use_cpu=False,
                 z_batch_size=10
             )
-        
+
         # Output shape should match input shape
         assert result.shape == image.shape
         assert result.dtype == np.uint32
 
     def test_batching_correct_number_of_batches(self):
         """Test that correct number of batches are created."""
+        from unittest.mock import patch
+
         from napari_tmidas.processing_functions.convpaint_prediction import (
             _process_zyx_in_batches,
         )
-        from unittest.mock import MagicMock, patch
-        
+
         # Create image with 98 Z-planes (like user's case)
         image = np.random.randint(0, 255, (98, 100, 100), dtype=np.uint8)
-        
+
         call_count = 0
         def mock_segment(img, *args, **kwargs):
             nonlocal call_count
             call_count += 1
             return np.ones(img.shape, dtype=np.uint32)
-        
+
         with patch(
             'napari_tmidas.processing_functions.convpaint_prediction.run_convpaint_in_env',
             side_effect=mock_segment
         ):
-            result = _process_zyx_in_batches(
+            _process_zyx_in_batches(
                 image,
                 model_path="dummy.pkl",
                 image_downsample=2,
@@ -388,23 +392,24 @@ class TestConvpaintBatching:
                 use_cpu=False,
                 z_batch_size=20
             )
-        
+
         # 98 planes / 20 batch_size = 5 batches (ceil)
         expected_batches = 5
         assert call_count == expected_batches
 
     def test_batching_with_different_batch_sizes(self):
         """Test batching with various batch sizes."""
+        from unittest.mock import patch
+
         from napari_tmidas.processing_functions.convpaint_prediction import (
             _process_zyx_in_batches,
         )
-        from unittest.mock import patch
-        
+
         image = np.random.randint(0, 255, (50, 64, 64), dtype=np.uint8)
-        
+
         def mock_segment(img, *args, **kwargs):
             return np.ones(img.shape, dtype=np.uint32)
-        
+
         # Test different batch sizes
         for batch_size in [5, 10, 25]:
             with patch(
@@ -419,27 +424,28 @@ class TestConvpaintBatching:
                     use_cpu=False,
                     z_batch_size=batch_size
                 )
-            
+
             assert result.shape == image.shape
             assert result.dtype == np.uint32
 
     def test_time_series_uses_batching_for_large_zstacks(self):
         """Test that TZYX data with large Z-stacks triggers batching."""
+        from unittest.mock import patch
+
         from napari_tmidas.processing_functions.convpaint_prediction import (
             _process_time_series,
         )
-        from unittest.mock import patch
-        
+
         # Create TZYX data (2 timepoints, 50 Z-planes each)
         image = np.random.randint(0, 255, (2, 50, 100, 100), dtype=np.uint8)
-        
+
         batch_function_called = False
         def mock_batch_processing(*args, **kwargs):
             nonlocal batch_function_called
             batch_function_called = True
             z_size = args[0].shape[0]
             return np.ones((z_size, 100, 100), dtype=np.uint32)
-        
+
         with patch(
             'napari_tmidas.processing_functions.convpaint_prediction._process_zyx_in_batches',
             side_effect=mock_batch_processing
@@ -453,30 +459,31 @@ class TestConvpaintBatching:
                 is_3d=True,
                 z_batch_size=20  # Trigger batching for 50 > 20
             )
-        
+
         # Batching should have been called for large Z-stacks
         assert batch_function_called
         assert result.shape == image.shape
 
     def test_small_zstack_skips_batching(self):
         """Test that small Z-stacks don't trigger batching."""
+        from unittest.mock import patch
+
         from napari_tmidas.processing_functions.convpaint_prediction import (
             _process_time_series,
         )
-        from unittest.mock import patch
-        
+
         # Create TZYX data with small Z-stack (15 planes < 20 batch_size)
         image = np.random.randint(0, 255, (2, 15, 100, 100), dtype=np.uint8)
-        
+
         batch_function_called = False
         def mock_batch_processing(*args, **kwargs):
             nonlocal batch_function_called
             batch_function_called = True
             return np.ones(args[0].shape, dtype=np.uint32)
-        
+
         def mock_regular_processing(img, *args, **kwargs):
             return np.ones(img.shape, dtype=np.uint32)
-        
+
         with patch(
             'napari_tmidas.processing_functions.convpaint_prediction._process_zyx_in_batches',
             side_effect=mock_batch_processing
@@ -493,30 +500,31 @@ class TestConvpaintBatching:
                 is_3d=True,
                 z_batch_size=20
             )
-        
+
         # Batching should NOT be called for small Z-stacks
         assert not batch_function_called
         assert result.shape == image.shape
 
     def test_batching_disabled_by_default(self):
         """Test that batching is disabled when z_batch_size=0 (default)."""
+        from unittest.mock import patch
+
         from napari_tmidas.processing_functions.convpaint_prediction import (
             _process_time_series,
         )
-        from unittest.mock import patch
-        
+
         # Create TZYX data with 98 Z-planes (would trigger batching if enabled)
         image = np.random.randint(0, 255, (2, 98, 100, 100), dtype=np.uint8)
-        
+
         batch_function_called = False
         def mock_batch_processing(*args, **kwargs):
             nonlocal batch_function_called
             batch_function_called = True
             return np.ones(args[0].shape, dtype=np.uint32)
-        
+
         def mock_regular_processing(img, *args, **kwargs):
             return np.ones(img.shape, dtype=np.uint32)
-        
+
         with patch(
             'napari_tmidas.processing_functions.convpaint_prediction._process_zyx_in_batches',
             side_effect=mock_batch_processing
@@ -533,7 +541,7 @@ class TestConvpaintBatching:
                 is_3d=True,
                 z_batch_size=0  # Default: disabled
             )
-        
+
         # Batching should NOT be called when disabled (even with 98 > 20 planes)
         assert not batch_function_called
         assert result.shape == image.shape

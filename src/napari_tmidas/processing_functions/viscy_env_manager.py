@@ -8,7 +8,6 @@ import os
 import subprocess
 import tempfile
 import urllib.request
-from pathlib import Path
 
 import numpy as np
 
@@ -157,7 +156,7 @@ except Exception as e:
             try:
                 urllib.request.urlretrieve(url, checkpoint_path)
                 print(f"✓ Model checkpoint downloaded to {checkpoint_path}")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - reported with manual download steps
                 print(f"⚠ Failed to download model checkpoint: {e}")
                 print(
                     "You can manually download it from the URL above and place it in:"
@@ -306,33 +305,33 @@ all_predictions = []
 for batch_idx in range(n_batches):
     start_z = batch_idx * z_batch_size
     end_z = min((batch_idx + 1) * z_batch_size, n_z)
-    
+
     # Get batch
     batch_data = image[start_z:end_z]
     actual_size = batch_data.shape[0]
-    
+
     # Pad if necessary
     if actual_size < z_batch_size:
         pad_size = z_batch_size - actual_size
         batch_data = np.pad(batch_data, ((0, pad_size), (0, 0), (0, 0)), mode='edge')
-    
+
     # Normalize
     p_low, p_high = np.percentile(batch_data, [1, 99])
     batch_data = np.clip((batch_data - p_low) / (p_high - p_low + 1e-8), 0, 1)
-    
+
     # Convert to tensor: (Z, Y, X) -> (1, 1, Z, Y, X)
     batch_tensor = torch.from_numpy(batch_data.astype(np.float32))[None, None, :, :, :]
     if torch.cuda.is_available():
         batch_tensor = batch_tensor.cuda()
-    
+
     # Run prediction
     with torch.no_grad():
         pred = model(batch_tensor)  # (1, 2, Z, Y, X)
-    
+
     # Process output: (2, Z, Y, X) -> (Z, 2, Y, X)
     pred_np = pred[0].cpu().numpy().transpose(1, 0, 2, 3)[:actual_size]
     all_predictions.append(pred_np)
-    
+
     # Free memory
     del batch_data, batch_tensor, pred
     if torch.cuda.is_available():

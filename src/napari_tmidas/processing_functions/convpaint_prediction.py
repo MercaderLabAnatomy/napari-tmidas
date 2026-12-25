@@ -409,7 +409,7 @@ The output is automatically upsampled to match the input dimensions.
         print("Converting semantic labels to instance labels...")
         result = _convert_semantic_to_instance(result)
         print(f"Converted to instance labels. Output shape: {result.shape}")
-    
+
     # Ensure background is 0 (remove background label if it exists)
     # This ensures pixels labeled as 0 remain 0 (background)
     result = result.astype(np.uint32)
@@ -607,7 +607,9 @@ def _segment_time_series_streaming(
                 frame, model_path, image_downsample, use_cpu, gpu_id=gpu_id
             )
 
-        buffer[t] = _postprocess_timepoint(
+        # Ruff loses track of `buffer` because the enclosing function deletes
+        # it in its `finally`, which runs after every timepoint is done.
+        buffer[t] = _postprocess_timepoint(  # noqa: F821 - see above
             labels, background_label, output_type, is_3d
         )
         del frame, labels
@@ -695,16 +697,19 @@ def _segment_with_convpaint(
     print(f"Loading model from: {model_path}")
     model = ConvpaintModel(model_path=model_path)
     print("Model loaded successfully")
-    
+
     # If forcing CPU, update the model's GPU setting
     if use_cpu and torch is not None:
         model._param.fe_use_gpu = False
         # Move model to CPU if it's on GPU
-        if hasattr(model, 'fe_model') and hasattr(model.fe_model, 'device'):
-            if 'cuda' in str(model.fe_model.device):
-                model.fe_model.device = torch.device('cpu')
-                model.fe_model.model = model.fe_model.model.cpu()
-                print("  Moved feature extractor model to CPU")
+        if (
+            hasattr(model, 'fe_model')
+            and hasattr(model.fe_model, 'device')
+            and 'cuda' in str(model.fe_model.device)
+        ):
+            model.fe_model.device = torch.device('cpu')
+            model.fe_model.model = model.fe_model.model.cpu()
+            print("  Moved feature extractor model to CPU")
     elif (
         gpu_id is not None
         and torch is not None
@@ -790,7 +795,7 @@ def _process_time_series(
         Segmentation labels for all timepoints
     """
     import gc
-    
+
     n_timepoints = image.shape[0]
     print(f"Processing {n_timepoints} timepoints...")
 
@@ -833,7 +838,7 @@ def _process_time_series(
 
         # Store result
         results[t] = timepoint_result
-        
+
         # Clean up memory after each timepoint
         del timepoint_img, timepoint_result
         gc.collect()
@@ -878,26 +883,26 @@ def _process_zyx_in_batches(
         Segmentation labels for full Z-stack
     """
     import gc
-    
+
     n_z_planes = image.shape[0]
     output_shape = image.shape
     results = np.zeros(output_shape, dtype=np.uint32)
-    
+
     # Calculate number of batches
     n_batches = int(np.ceil(n_z_planes / z_batch_size))
-    
+
     print(f"Processing {n_z_planes} Z-planes in {n_batches} batches...")
-    
+
     # Process each batch
     for batch_idx in range(n_batches):
         start_z = batch_idx * z_batch_size
         end_z = min((batch_idx + 1) * z_batch_size, n_z_planes)
-        
+
         print(f"  Batch {batch_idx+1}/{n_batches}: Z-planes {start_z+1}-{end_z}...")
-        
+
         # Extract batch
         batch_img = image[start_z:end_z]  # (batch_size, Y, X)
-        
+
         # Segment batch
         if use_dedicated:
             batch_result = run_convpaint_in_env(
@@ -912,14 +917,14 @@ def _process_zyx_in_batches(
             batch_result = _segment_with_convpaint(
                 batch_img, model_path, image_downsample, use_cpu, gpu_id=gpu_id
             )
-        
+
         # Store result
         results[start_z:end_z] = batch_result
-        
+
         # Clean up batch data
         del batch_img, batch_result
         gc.collect()
-    
+
     print(f"✓ Z-batching complete. Output shape: {results.shape}")
     return results
 

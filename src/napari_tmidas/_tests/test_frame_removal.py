@@ -108,8 +108,9 @@ def test_frame_removal_navigation(make_napari_viewer):
 
 def test_frame_marking(make_napari_viewer):
     """Test frame marking functionality."""
-    from napari_tmidas._frame_removal import FrameRemovalWidget
     from qtpy.QtCore import Qt
+
+    from napari_tmidas._frame_removal import FrameRemovalWidget
 
     viewer = make_napari_viewer()
     widget = FrameRemovalWidget(viewer)
@@ -137,8 +138,9 @@ def test_frame_marking(make_napari_viewer):
 
 def test_clear_marks(make_napari_viewer, monkeypatch):
     """Test clearing all marks."""
-    from napari_tmidas._frame_removal import FrameRemovalWidget
     from qtpy.QtWidgets import QMessageBox
+
+    from napari_tmidas._frame_removal import FrameRemovalWidget
 
     viewer = make_napari_viewer()
     widget = FrameRemovalWidget(viewer)
@@ -247,8 +249,9 @@ def test_preview_result(make_napari_viewer):
 
 def test_invalid_dimensions(make_napari_viewer, monkeypatch):
     """Test handling of invalid image dimensions."""
-    from napari_tmidas._frame_removal import FrameRemovalWidget
     from qtpy.QtWidgets import QMessageBox
+
+    from napari_tmidas._frame_removal import FrameRemovalWidget
 
     viewer = make_napari_viewer()
     widget = FrameRemovalWidget(viewer)
@@ -274,8 +277,9 @@ def test_invalid_dimensions(make_napari_viewer, monkeypatch):
 
 def test_insufficient_frames(make_napari_viewer, monkeypatch):
     """Test handling of images with insufficient frames."""
-    from napari_tmidas._frame_removal import FrameRemovalWidget
     from qtpy.QtWidgets import QMessageBox
+
+    from napari_tmidas._frame_removal import FrameRemovalWidget
 
     viewer = make_napari_viewer()
     widget = FrameRemovalWidget(viewer)
@@ -305,8 +309,9 @@ def test_insufficient_frames(make_napari_viewer, monkeypatch):
 )
 def test_save_result(make_napari_viewer, tmp_path, monkeypatch):
     """Test saving cleaned image."""
-    from napari_tmidas._frame_removal import FrameRemovalWidget
     from qtpy.QtWidgets import QFileDialog, QMessageBox
+
+    from napari_tmidas._frame_removal import FrameRemovalWidget
 
     viewer = make_napari_viewer()
     widget = FrameRemovalWidget(viewer)
@@ -396,9 +401,10 @@ def test_reset_state(make_napari_viewer):
 
 def test_prevent_removing_all_frames(make_napari_viewer, monkeypatch):
     """Test that removing all frames is prevented."""
-    from napari_tmidas._frame_removal import FrameRemovalWidget
     from qtpy.QtCore import Qt
     from qtpy.QtWidgets import QMessageBox
+
+    from napari_tmidas._frame_removal import FrameRemovalWidget
 
     viewer = make_napari_viewer()
     widget = FrameRemovalWidget(viewer)

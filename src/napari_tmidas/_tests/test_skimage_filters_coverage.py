@@ -1049,7 +1049,7 @@ def _write_v2_source(
                         "type": "scale",
                         "scale": [
                             s * (2**level if a in ("y", "x") else 1)
-                            for a, s in zip(axes, scale)
+                            for a, s in zip(axes, scale, strict=False)
                         ],
                     }
                 ],

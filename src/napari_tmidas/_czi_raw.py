@@ -20,8 +20,7 @@ The on-disk layout follows the ZISRAW (CZI) file format specification.
 import re
 import struct
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple
+from datetime import UTC, datetime
 
 import numpy as np
 
@@ -68,7 +67,7 @@ class RawSubBlock:
     entry_size: int
     m_index: int = 0
     # Start index of every non-spatial dimension (T, Z, C, S, ...).
-    coords: Dict[str, int] = field(default_factory=dict)
+    coords: dict[str, int] = field(default_factory=dict)
 
     @property
     def is_layer0(self) -> bool:
@@ -78,7 +77,7 @@ class RawSubBlock:
             self.height,
         )
 
-    def matches(self, plane: Dict[str, int], scene: Optional[int]) -> bool:
+    def matches(self, plane: dict[str, int], scene: int | None) -> bool:
         # A subblock without a given dimension belongs to every index of it.
         for dim, index in plane.items():
             if self.coords.get(dim, index) != index:
@@ -91,7 +90,7 @@ def is_libczi_not_implemented(error: BaseException) -> bool:
     return isinstance(error, RuntimeError) and "not implemented" in str(error)
 
 
-def read_subblock_directory(filepath: str) -> List[RawSubBlock]:
+def read_subblock_directory(filepath: str) -> list[RawSubBlock]:
     """Parse the subblock directory of a CZI file."""
     with open(filepath, "rb") as f:
         header = f.read(_SEGMENT_HEADER_SIZE + 64)
@@ -211,9 +210,9 @@ class CziRawReader:
 
     def read_plane(
         self,
-        plane: Dict[str, int],
-        roi: Tuple[int, int, int, int],
-        scene: Optional[int] = None,
+        plane: dict[str, int],
+        roi: tuple[int, int, int, int],
+        scene: int | None = None,
     ) -> np.ndarray:
         """Return the (height, width) plane of ``roi`` = (x, y, w, h)."""
         roi_x, roi_y, roi_w, roi_h = roi
@@ -292,7 +291,7 @@ class FrameTiming:
     frames: int
 
 
-def _acquisition_time(f, sb: RawSubBlock) -> Optional[float]:
+def _acquisition_time(f, sb: RawSubBlock) -> float | None:
     """AcquisitionTime of one subblock as POSIX seconds, or None."""
     f.seek(sb.file_position)
     header = f.read(_SEGMENT_HEADER_SIZE + _SUBBLOCK_FIXED_SIZE)
@@ -312,10 +311,10 @@ def _acquisition_time(f, sb: RawSubBlock) -> Optional[float]:
     # zone is the same for every subblock of a file, so it cancels out.
     whole = datetime.strptime(match.group(1).decode(), "%Y-%m-%dT%H:%M:%S")
     fraction = float(match.group(2) or 0.0)
-    return whole.replace(tzinfo=timezone.utc).timestamp() + fraction
+    return whole.replace(tzinfo=UTC).timestamp() + fraction
 
 
-def measure_frame_interval(filepath: str) -> Optional[FrameTiming]:
+def measure_frame_interval(filepath: str) -> FrameTiming | None:
     """
     Interval between timepoints from the subblocks' acquisition times.
 
@@ -328,7 +327,7 @@ def measure_frame_interval(filepath: str) -> Optional[FrameTiming]:
     Works for any CZI compression, since only subblock metadata is read.
     Returns None for fewer than two timepoints or missing timestamps.
     """
-    first_per_t: Dict[int, RawSubBlock] = {}
+    first_per_t: dict[int, RawSubBlock] = {}
     for sb in read_subblock_directory(filepath):
         if not sb.is_layer0:
             continue

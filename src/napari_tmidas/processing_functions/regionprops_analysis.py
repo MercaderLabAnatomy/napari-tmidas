@@ -12,7 +12,6 @@ variables, adding corresponding columns to the output.
 import inspect
 import os
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from skimage import measure
@@ -45,7 +44,7 @@ def reset_regionprops_cache():
     print("🔄 Regionprops analysis cache cleared")
 
 
-def get_current_filepath() -> Optional[str]:
+def get_current_filepath() -> str | None:
     """
     Extract the current file path from the call stack.
 
@@ -109,9 +108,9 @@ def _open_intensity_image(filepath: str, lazy: bool):
 
 def find_label_images(
     folder_path: str,
-    extensions: List[str] = None,
+    extensions: list[str] = None,
     intensity_suffix: str = None,
-) -> List[str]:
+) -> list[str]:
     """
     Find all label image files in a folder.
 
@@ -158,8 +157,8 @@ def find_label_images(
 
 
 def parse_dimensions_from_shape(
-    shape: Tuple[int, ...], ndim: int
-) -> Dict[str, int]:
+    shape: tuple[int, ...], ndim: int
+) -> dict[str, int]:
     """
     Parse dimension information from image shape.
 
@@ -213,12 +212,12 @@ def parse_dimensions_from_shape(
 def extract_regionprops_recursive(
     image: np.ndarray,
     intensity_image: np.ndarray = None,
-    prefix_dims: Dict[str, int] = None,
+    prefix_dims: dict[str, int] = None,
     current_dim: int = 0,
     max_spatial_dims: int = 3,
     dimension_order: str = "Auto",
-    properties: List[str] = None,
-) -> List[Dict]:
+    properties: list[str] = None,
+) -> list[dict]:
     """
     Recursively extract regionprops from a multi-dimensional label image.
 
@@ -561,7 +560,7 @@ def analyze_folder_regionprops(
     output_csv: str,
     max_spatial_dims: int = 3,
     dimension_order: str = "Auto",
-    properties: List[str] = None,
+    properties: list[str] = None,
     intensity_suffix: str = None,
 ):
     """
@@ -839,7 +838,7 @@ def extract_regionprops_folder(
     max_intensity: bool = False,
     min_intensity: bool = False,
     dimension_order: str = "Auto",
-    _source_filepath: Optional[str] = None,
+    _source_filepath: str | None = None,
 ) -> None:
     """
     Extract region properties from a label image and append to CSV file.
@@ -1098,7 +1097,7 @@ def extract_regionprops_summary_folder(
     max_intensity: bool = False,
     min_intensity: bool = False,
     dimension_order: str = "Auto",
-    _source_filepath: Optional[str] = None,
+    _source_filepath: str | None = None,
 ) -> None:
     """
     Extract summary statistics of region properties from label images.

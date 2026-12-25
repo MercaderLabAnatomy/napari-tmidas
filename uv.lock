@@ -1979,6 +1979,9 @@ dev = [
     { name = "pytest-timeout" },
     { name = "ruff" },
 ]
+lint = [
+    { name = "ruff" },
+]
 test = [
     { name = "napari" },
     { name = "pytest" },
@@ -2027,6 +2030,7 @@ dev = [
     { name = "pytest-timeout" },
     { name = "ruff" },
 ]
+lint = [{ name = "ruff" }]
 test = [
     { name = "napari" },
     { name = "pytest", specifier = ">=7.0.0" },

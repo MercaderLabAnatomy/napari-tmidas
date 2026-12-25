@@ -147,7 +147,7 @@ def group_files_by_common_substring(file_lists, channels):
     }
 
     # Create a dictionary to store groups
-    groups = defaultdict(lambda: {channel: None for channel in channels})
+    groups = defaultdict(lambda: dict.fromkeys(channels))
 
     # Iterate over all files in the first channel
     for file1 in base_files[channels[0]]:
@@ -236,7 +236,7 @@ class _ColocalizationRecord:
             # error_occurred reports a file set as str(tuple)
             self._pair_by_text = {
                 str(original): pair
-                for original, pair in zip(file_pairs, pairs)
+                for original, pair in zip(file_pairs, pairs, strict=False)
             }
             files = list(dict.fromkeys(p for pair in pairs for p in pair))
             input_folder = (
@@ -276,7 +276,7 @@ class _ColocalizationRecord:
                 replayable=True,
                 extra=record_extra,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
             print(
                 f"Workflow log: could not record the colocalization run: {exc}"
             )
@@ -288,7 +288,7 @@ class _ColocalizationRecord:
             if result.get("output_path"):
                 entry["processed_file"] = result["output_path"]
             self.results.append(entry)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
             print(
                 f"Workflow log: could not record a colocalization result: {exc}"
             )
@@ -300,7 +300,7 @@ class _ColocalizationRecord:
             self.errors.append(
                 {"file": pair[0] if pair else None, "error": message}
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
             print(
                 f"Workflow log: could not record a colocalization error: {exc}"
             )
@@ -531,7 +531,7 @@ class ColocalizationWorker(QThread):
                     writer = csv.writer(csvfile)
                     writer.writerow(header)
 
-            except (Exception, FileNotFoundError) as e:
+            except Exception as e:  # noqa: BLE001 - reported; continues without a CSV file
                 import traceback
 
                 traceback.print_exc()
@@ -573,11 +573,11 @@ class ColocalizationWorker(QThread):
                                 ) as csvfile:
                                     writer = csv.writer(csvfile)
                                     writer.writerows(result["csv_rows"])
-                            except (Exception, FileNotFoundError) as e:
+                            except Exception as e:  # noqa: BLE001 - reported; continues with the next file set
                                 # Log the error but continue processing
                                 print(f"Error writing to CSV file: {str(e)}")
 
-                except (Exception, ValueError) as e:
+                except Exception as e:  # noqa: BLE001 - reported through the error signal, continue the batch
                     import traceback
 
                     traceback.print_exc()
@@ -1128,7 +1128,7 @@ class ColocalizationWorker(QThread):
             # Add the output path to the results
             results["output_path"] = output_path
 
-        except (Exception, FileNotFoundError) as e:
+        except Exception as e:  # noqa: BLE001 - reported; the measurements are still returned
             print(f"Error saving output image: {str(e)}")
             import traceback
 
@@ -1167,7 +1167,7 @@ class ColocalizationWorker(QThread):
             for label in np.nonzero(areas)[0]:
                 if label:
                     sizes[int(label)] = int(areas[label])
-        except (Exception, ValueError) as e:
+        except Exception as e:  # noqa: BLE001 - reported; sizes stay incomplete
             print(f"Error calculating ROI sizes: {str(e)}")
         return sizes
 
@@ -1412,7 +1412,7 @@ class ColocalizationWorker(QThread):
 
         return {
             int(label): float(mean)
-            for label, mean in zip(c2_labels.tolist(), means.tolist())
+            for label, mean in zip(c2_labels.tolist(), means.tolist(), strict=False)
         }
 
     def calculate_individual_c2_sizes(self, image_c2, mask_roi, image_c3=None):
@@ -1442,7 +1442,7 @@ class ColocalizationWorker(QThread):
 
         return {
             int(label): int(size)
-            for label, size in zip(c2_labels.tolist(), sizes.tolist())
+            for label, size in zip(c2_labels.tolist(), sizes.tolist(), strict=False)
         }
 
     def count_positive_objects(
@@ -1677,7 +1677,7 @@ class ColocalizationResultsWidget(QWidget):
                 self.viewer.status = (
                     f"Loaded visualization for {os.path.basename(filename)}"
                 )
-            except (Exception, FileNotFoundError) as e:
+            except Exception as e:  # noqa: BLE001 - shown to the user in the viewer status
                 self.viewer.status = f"Error loading visualization: {str(e)}"
         else:
             self.viewer.status = "No visualization available for this result"
@@ -2661,7 +2661,7 @@ def replay_colocalization_run(
     if not present and len(folders) >= 2 and len(patterns) == len(folders):
         file_lists = {
             f"CH{i + 1}": sorted(glob.glob(os.path.join(folder, pattern)))
-            for i, (folder, pattern) in enumerate(zip(folders, patterns))
+            for i, (folder, pattern) in enumerate(zip(folders, patterns, strict=False))
         }
         present = [
             tuple(files)

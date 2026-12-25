@@ -18,7 +18,6 @@ DOI: 10.7554/eLife.55502
 
 Note: This requires the viscy library to be installed in a dedicated environment.
 """
-from typing import Union
 
 import numpy as np
 
@@ -279,10 +278,10 @@ def _process_single_volume(
             try:
                 create_viscy_env()
                 print("✓ VisCy environment created successfully")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - re-raised with context
                 raise RuntimeError(
                     f"Failed to create VisCy environment: {e}"
-                )
+                ) from e
 
         # Run in dedicated environment
         print("Running VisCy in dedicated environment...")

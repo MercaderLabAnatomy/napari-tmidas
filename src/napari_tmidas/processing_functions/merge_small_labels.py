@@ -115,7 +115,7 @@ def _merge_single_frame(
             tbox = bboxes[target - 1]
             bboxes[target - 1] = tuple(
                 slice(min(a.start, b.start), max(a.stop, b.stop))
-                for a, b in zip(tbox, bbox)
+                for a, b in zip(tbox, bbox, strict=False)
             )
             bboxes[sid - 1] = None
             sizes[target] += sizes[sid]

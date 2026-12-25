@@ -13,6 +13,7 @@ as the first argument, and any additional keyword arguments for parameters.
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import glob
 import importlib
 import inspect
@@ -20,7 +21,7 @@ import json
 import os
 import sys
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Union
 
 import numpy as np
 
@@ -139,6 +140,32 @@ except ImportError:
     _HAS_SKIMAGE = False
 
 
+# Import registry and processing functions
+from napari_tmidas._output_qc import all_zero_outputs, result_output_paths
+from napari_tmidas._registry import BatchProcessingRegistry
+from napari_tmidas._ui_utils import add_browse_button_to_folder_field
+from napari_tmidas._workflow_log import (
+    WorkflowLog,
+    param_schema,
+    relative_path,
+)
+
+sys.path.append("src/napari_tmidas")
+from napari_tmidas._reader import tiff_reader_function
+from napari_tmidas.processing_functions import (
+    discover_and_load_processing_functions,
+)
+from napari_tmidas.processing_functions.ome_output_utils import (
+    STREAM_BLOCK_BYTES,
+    _array_nbytes,
+    _extract_source_physical_scale,
+    iter_planes_blockwise,
+    physical_scale_kwargs,
+    stream_planes_to_tiff,
+    write_labels_with_source_metadata,
+)
+
+
 def _channel_detection_verbose_enabled() -> bool:
     """Return True when verbose channel-detection logging is enabled."""
     return os.getenv("TMIDAS_VERBOSE_CHANNEL_DETECTION", "0").strip().lower() in {
@@ -186,32 +213,6 @@ if not _HAS_QTPY:
 
     def Signal(*args):
         return None
-
-
-# Import registry and processing functions
-from napari_tmidas._output_qc import all_zero_outputs, result_output_paths
-from napari_tmidas._registry import BatchProcessingRegistry
-from napari_tmidas._ui_utils import add_browse_button_to_folder_field
-from napari_tmidas._workflow_log import (
-    WorkflowLog,
-    param_schema,
-    relative_path,
-)
-
-sys.path.append("src/napari_tmidas")
-from napari_tmidas._reader import tiff_reader_function
-from napari_tmidas.processing_functions import (
-    discover_and_load_processing_functions,
-)
-from napari_tmidas.processing_functions.ome_output_utils import (
-    STREAM_BLOCK_BYTES,
-    _array_nbytes,
-    _extract_source_physical_scale,
-    iter_planes_blockwise,
-    physical_scale_kwargs,
-    stream_planes_to_tiff,
-    write_labels_with_source_metadata,
-)
 
 # Import cancellation functions for subprocess-based processing
 try:
@@ -324,7 +325,7 @@ def is_label_image(image: np.ndarray) -> bool:
 
 def load_zarr_with_napari_ome_zarr(
     filepath: str, verbose: bool = True
-) -> Optional[List[Tuple]]:
+) -> list[tuple] | None:
     """
     Load zarr using napari-ome-zarr reader with enhanced error handling
     """
@@ -467,15 +468,12 @@ def is_ome_zarr(filepath: str) -> bool:
         root = zarr.open(filepath, mode="r")
         attrs = _read_zarr_root_attrs(filepath, root=root)
 
-        if (
+        return bool(
             "ome" in attrs
             or "omero" in attrs
             or "multiscales" in attrs
             or _get_ome_multiscales(attrs)
-        ):
-            return True
-
-        return False
+        )
 
     except (ValueError, TypeError, OSError):
         return False
@@ -532,7 +530,7 @@ def get_zarr_info(filepath: str) -> dict:
     return info
 
 
-def detect_channels_from_zarr_path(zarr_path: str) -> Tuple[int, Optional[int]]:
+def detect_channels_from_zarr_path(zarr_path: str) -> tuple[int, int | None]:
     """
     Detect channels directly from OME-Zarr metadata (.zattrs).
     This is the most reliable method for zarr files.
@@ -543,7 +541,7 @@ def detect_channels_from_zarr_path(zarr_path: str) -> Tuple[int, Optional[int]]:
         root = None
         try:
             root = zarr.open(zarr_path, mode="r")
-        except Exception:
+        except Exception:  # noqa: BLE001 - metadata-only zarr folders must still resolve axes
             # Allow metadata-only zarr folders (e.g. tests) to still resolve axes.
             root = None
         attrs = _read_zarr_root_attrs(zarr_path, root=root)
@@ -603,20 +601,20 @@ def detect_channels_from_zarr_path(zarr_path: str) -> Tuple[int, Optional[int]]:
         )
         return (num_channels, channel_axis)
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - reported; treated as single-channel
         _channel_detection_log(f"Channel detection: zarr metadata read failed: {e}")
         import traceback
         traceback.print_exc()
         return (1, None)
 
 
-def detect_axes_from_zarr_path(zarr_path: str) -> Optional[str]:
+def detect_axes_from_zarr_path(zarr_path: str) -> str | None:
     """Read OME-Zarr axes metadata as an uppercase axes string."""
     try:
         root = None
         try:
             root = zarr.open(zarr_path, mode="r")
-        except Exception:
+        except Exception:  # noqa: BLE001 - metadata-only zarr folders must still resolve axes
             root = None
         attrs = _read_zarr_root_attrs(zarr_path, root=root)
         multiscales = _get_ome_multiscales(attrs)
@@ -633,19 +631,17 @@ def detect_axes_from_zarr_path(zarr_path: str) -> Optional[str]:
 
         axes_str = "".join(axis_names)
         return axes_str or None
-    except Exception:
+    except Exception:  # noqa: BLE001 - None means the axes are unknown
         return None
 
 
-def _read_zarr_root_attrs(filepath: str, root=None) -> Dict[str, Any]:
+def _read_zarr_root_attrs(filepath: str, root=None) -> dict[str, Any]:
     """Read Zarr root attributes from both v2 and v3 metadata files."""
-    attrs: Dict[str, Any] = {}
+    attrs: dict[str, Any] = {}
 
     if root is not None and hasattr(root, "attrs"):
-        try:
+        with contextlib.suppress(TypeError, ValueError):
             attrs.update(dict(root.attrs))
-        except (TypeError, ValueError):
-            pass
 
     zattrs_path = os.path.join(filepath, ".zattrs")
     if os.path.exists(zattrs_path):
@@ -673,7 +669,7 @@ def _read_zarr_root_attrs(filepath: str, root=None) -> Dict[str, Any]:
     return attrs
 
 
-def _get_ome_multiscales(attrs: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _get_ome_multiscales(attrs: dict[str, Any]) -> list[dict[str, Any]]:
     """Return multiscales from either root attrs or nested OME attrs."""
     multiscales = attrs.get("multiscales", [])
     if isinstance(multiscales, list) and multiscales:
@@ -688,9 +684,9 @@ def _get_ome_multiscales(attrs: Dict[str, Any]) -> List[Dict[str, Any]]:
     return []
 
 
-def _resolve_dataset_path(root, preferred_path: Optional[str]) -> Optional[str]:
+def _resolve_dataset_path(root, preferred_path: str | None) -> str | None:
     """Resolve first available dataset path, supporting both 0 and s0 naming."""
-    candidates: List[str] = []
+    candidates: list[str] = []
     if preferred_path:
         candidates.append(preferred_path)
     candidates.extend(["0", "s0", "data"])
@@ -699,7 +695,7 @@ def _resolve_dataset_path(root, preferred_path: Optional[str]) -> Optional[str]:
         try:
             root[candidate]
             return candidate
-        except Exception:
+        except Exception:  # noqa: BLE001 - not a readable dataset, try the next candidate
             continue
 
     if hasattr(root, "arrays"):
@@ -719,7 +715,7 @@ def _resolve_first_array(root):
     if path is not None:
         try:
             return root[path]
-        except Exception:
+        except Exception:  # noqa: BLE001 - None means no readable dataset
             return None
 
     return None
@@ -727,7 +723,7 @@ def _resolve_first_array(root):
 
 def detect_channels_from_tiff_path(
     filepath: str,
-) -> Tuple[int, Optional[int]]:
+) -> tuple[int, int | None]:
     """Detect channels from TIFF metadata before falling back to shape."""
     if not _HAS_TIFFFILE:
         return (1, None)
@@ -777,12 +773,12 @@ def detect_channels_from_tiff_path(
                 return _detect_channels_from_shape(shape)
             return (1, None)
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - reported; treated as single-channel
         print(f"Channel detection: TIFF metadata read failed: {e}")
         return (1, None)
 
 
-def detect_axes_from_tiff_path(filepath: str) -> Optional[str]:
+def detect_axes_from_tiff_path(filepath: str) -> str | None:
     """Read TIFF series axes metadata as an uppercase axes string."""
     if not _HAS_TIFFFILE:
         return None
@@ -794,13 +790,13 @@ def detect_axes_from_tiff_path(filepath: str) -> Optional[str]:
 
             axes = str(getattr(tif.series[0], "axes", "") or "").upper()
             return axes or None
-    except Exception:
+    except Exception:  # noqa: BLE001 - None means the axes are unknown
         return None
 
 
 def detect_channels_for_file(
-    filepath: str, image_data: Optional[Union[np.ndarray, list]] = None
-) -> Tuple[int, Optional[int]]:
+    filepath: str, image_data: Union[np.ndarray, list] | None = None
+) -> tuple[int, int | None]:
     """Detect channels using file metadata when available, then data fallback."""
     if filepath.lower().endswith(".zarr") or (
         os.path.isdir(filepath)
@@ -836,8 +832,8 @@ def detect_channels_for_file(
 
 
 def detect_axes_for_file(
-    filepath: str, image_data: Optional[Union[np.ndarray, list]] = None
-) -> Optional[str]:
+    filepath: str, image_data: Union[np.ndarray, list] | None = None
+) -> str | None:
     """Detect the file axes string from metadata when available."""
     if filepath.lower().endswith(".zarr") or (
         os.path.isdir(filepath)
@@ -878,7 +874,7 @@ DIMENSION_ORDER_OPTIONS = [
 ]
 
 
-def probe_file_shape(filepath: str) -> Optional[Tuple[int, ...]]:
+def probe_file_shape(filepath: str) -> tuple[int, ...] | None:
     """
     Read an image's array shape from its header, without loading pixel data.
 
@@ -926,13 +922,13 @@ def probe_file_shape(filepath: str) -> Optional[Tuple[int, ...]]:
                     if shape is not None:
                         break
             return tuple(shape) if shape is not None else None
-    except Exception:
+    except Exception:  # noqa: BLE001 - None means the shape is unknown
         return None
 
     return None
 
 
-def suggest_dimension_order(filepath: str) -> Optional[str]:
+def suggest_dimension_order(filepath: str) -> str | None:
     """
     Suggest a dimension order for a file from its metadata, or None.
 
@@ -970,8 +966,8 @@ def function_uses_dimension_order(func) -> bool:
 
 def resolve_cellpose_dim_order(
     filepath: str,
-    image_data: Optional[Union[np.ndarray, list]],
-    channel_param: Optional[str],
+    image_data: Union[np.ndarray, list] | None,
+    channel_param: str | None,
     dimension_order_hint: str = "Auto",
 ) -> str:
     """Resolve Cellpose dim_order as a channel-free spatial/time axes string."""
@@ -1008,7 +1004,7 @@ def resolve_cellpose_dim_order(
     return "YX"
 
 
-def _detect_channels_from_shape(shape) -> Tuple[int, Optional[int]]:
+def _detect_channels_from_shape(shape) -> tuple[int, int | None]:
     """Heuristic channel detection from array shape alone."""
     _channel_detection_log(
         f"Channel detection: shape heuristic on {shape}",
@@ -1040,7 +1036,7 @@ def _detect_channels_from_shape(shape) -> Tuple[int, Optional[int]]:
     return (1, None)
 
 
-def detect_channels_in_image(image_data: Union[np.ndarray, list]) -> Tuple[int, Optional[int]]:
+def detect_channels_in_image(image_data: Union[np.ndarray, list]) -> tuple[int, int | None]:
     """
     Detect the number of channels and channel axis in an image.
 
@@ -1211,7 +1207,7 @@ def _resolve_output_dim_order(
     return {2: "YX", 3: "ZYX", 4: "TZYX", 5: "TCZYX"}.get(ndim, "YX")
 
 
-def _resolve_output_scale(source_path: Optional[str], axes: str) -> tuple:
+def _resolve_output_scale(source_path: str | None, axes: str) -> tuple:
     """
     Per-axis physical scale for a "regular" (non-label) processed output,
     aligned to `axes` (e.g. "TCZYX"), defaulting to 1.0 on axes without a
@@ -1352,7 +1348,7 @@ def save_as_zarr(
         if int(zarr.__version__.split(".")[0]) < 3:
             raise RuntimeError(
                 "Zarr v3+ is required. Please upgrade your environment to zarr>=3."
-            )
+            ) from e
 
         from zarr.codecs import ZstdCodec as _ZstdCodec
 
@@ -1407,7 +1403,7 @@ def _lazy_load_tiff(filepath: str):
             # itself rather than assumed to be YX, so RGB stacks -- the input
             # RGB to Labels exists for -- load lazily too.
             plane_shape = tuple(int(s) for s in series.keyframe.shape)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - reported; falls back to a dense read
         print(f"Lazy TIFF open failed ({exc}); reading densely instead")
         return None
 
@@ -1449,7 +1445,7 @@ def _lazy_load_tiff(filepath: str):
 
 def load_image_file(
     filepath: str, prefer_lazy: bool = False
-) -> Union[np.ndarray, List, Any]:
+) -> Union[np.ndarray, list, Any]:
     """
     Load image from file, supporting both TIFF and Zarr formats with proper metadata handling
 
@@ -1529,7 +1525,7 @@ class ProcessedFilesTableWidget(QTableWidget):
         # Connect the cellDoubleClicked signal
         self.cellDoubleClicked.connect(self._handle_cell_double_click)
 
-    def add_initial_files(self, file_list: List[str]):
+    def add_initial_files(self, file_list: list[str]):
         """
         Add initial files to the table
         """
@@ -1559,7 +1555,7 @@ class ProcessedFilesTableWidget(QTableWidget):
                 "row": row,
             }
 
-    def update_processed_files(self, processing_info: List[Dict]):
+    def update_processed_files(self, processing_info: list[dict]):
         """
         Update table with processed files
         """
@@ -1834,7 +1830,7 @@ class ProcessedFilesTableWidget(QTableWidget):
             if filepath.lower().endswith((".tif", ".tiff")) and _HAS_TIFFFILE:
                 try:
                     image_data = tiff_reader_function(filepath)
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 - reported; falls back to load_image_file
                     print(
                         f"Scale-aware TIFF reader failed: {e}, falling back to load_image_file"
                     )
@@ -2218,10 +2214,8 @@ class ProcessedFilesTableWidget(QTableWidget):
 
                         # Reset camera so napari selects the appropriate
                         # pyramid level for the loaded data size.
-                        try:
+                        with contextlib.suppress(Exception):
                             self.viewer.reset_view()
-                        except Exception:
-                            pass
 
                         # Move all processed layers to top
                         for layer in self.current_processed_images:
@@ -2261,7 +2255,7 @@ class ProcessedFilesTableWidget(QTableWidget):
             if filepath.lower().endswith((".tif", ".tiff")) and _HAS_TIFFFILE:
                 try:
                     image_data = tiff_reader_function(filepath)
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 - reported; falls back to load_image_file
                     print(
                         f"Scale-aware TIFF reader failed: {e}, falling back to load_image_file"
                     )
@@ -2478,7 +2472,7 @@ class ProcessedFilesTableWidget(QTableWidget):
         self._load_original_image(filepath)
 
 
-def convert_parameter_value(param_info: Dict[str, Any], value, strict: bool = False):
+def convert_parameter_value(param_info: dict[str, Any], value, strict: bool = False):
     """
     Convert a raw parameter value (widget text or a recorded value) to the
     type the registry declares for it.
@@ -2521,7 +2515,7 @@ class ParameterWidget(QWidget):
     # Signal to notify when use_cpu parameter changes
     use_cpu_changed = Signal(bool)
 
-    def __init__(self, parameters: Dict[str, Dict[str, Any]], function_name: str = ""):
+    def __init__(self, parameters: dict[str, dict[str, Any]], function_name: str = ""):
         super().__init__()
 
         self.parameters = parameters
@@ -2654,7 +2648,7 @@ class ParameterWidget(QWidget):
             main_layout.addWidget(param_container)
             self.param_widgets[param_name] = widget
 
-    def get_parameter_values(self) -> Dict[str, Any]:
+    def get_parameter_values(self) -> dict[str, Any]:
         """
         Get current parameter values from widgets
         """
@@ -2681,7 +2675,7 @@ class ParameterWidget(QWidget):
 
         return values
 
-    def apply_parameter_values(self, values: Dict[str, Any]):
+    def apply_parameter_values(self, values: dict[str, Any]):
         """Apply parameter values to existing widgets when keys are present."""
         for param_name, raw_value in (values or {}).items():
             if param_name not in self.param_widgets:
@@ -2715,15 +2709,15 @@ class ParameterWidget(QWidget):
                     widget.setText(
                         "" if raw_value is None else str(param_type(raw_value))
                     )
-            except Exception:
+            except Exception:  # noqa: BLE001 - invalid saved value, keep the widget's current one
                 # Ignore invalid values and keep current/default widget value.
                 continue
 
-    def update_channel_selector(self, file_list: List[str]):
+    def update_channel_selector(self, file_list: list[str]):
         """
         Update the channel selector widget based on the loaded files.
         Detects channels in the first file and updates the dropdown.
-        For TrackAstra tracking with label files, automatically reloads the 
+        For TrackAstra tracking with label files, automatically reloads the
         corresponding raw file for proper channel detection.
         """
         if not hasattr(self, "_channel_selector_widget"):
@@ -2816,7 +2810,7 @@ class ParameterWidget(QWidget):
                     verbose_only=True,
                 )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - reported; the widget stays usable without channels
             print(f"✗ Channel detection failed: {e}")
             import traceback
             traceback.print_exc()
@@ -2837,7 +2831,7 @@ class ParameterWidget(QWidget):
             self.update_channel_selector(self.file_list)
 
 
-def find_matching_files(input_folder: str, input_suffix: str) -> List[str]:
+def find_matching_files(input_folder: str, input_suffix: str) -> list[str]:
     """Files directly in ``input_folder`` ending in one of the comma-separated
     suffixes (``.tif`` when none is given)."""
     suffixes = [s.strip() for s in (input_suffix or "").split(",") if s.strip()]
@@ -2864,7 +2858,7 @@ def find_matching_files(input_folder: str, input_suffix: str) -> List[str]:
 )
 def file_selector(
     viewer: napari.Viewer, input_folder: str, input_suffix: str = ".tif,.zarr"
-) -> List[str]:
+) -> list[str]:
     """
     Find files in a specified input folder with a given suffix and prepare for batch processing.
     """
@@ -2929,7 +2923,7 @@ def resolve_thread_count(processing_func, param_values, requested):
                     _detect_gpu_ids as detect_gpu_ids,
                 )
             n_gpus = len(detect_gpu_ids(param_values.get("gpus")))
-        except Exception:
+        except Exception:  # noqa: BLE001 - GPU detection is optional, assume none
             n_gpus = 0
         # Functions that expose a `workers_per_gpu` parameter (e.g.
         # Trackastra, HOCT) let the user run more than one job per card
@@ -3085,15 +3079,16 @@ class ProcessingWorker(QThread):
             # callable to opt out of loading files they don't need.  For merge_channels
             # this prevents the ThreadPoolExecutor from loading every channel file
             # concurrently — only the primary channel file is ever read.
-            if hasattr(self.processing_func, "file_pre_filter"):
-                if not self.processing_func.file_pre_filter(
-                    filepath, self.param_values
-                ):
-                    print(
-                        f"⏭  Skipping {os.path.basename(filepath)} "
-                        "(pre-load filter: not needed for merge)"
-                    )
-                    return None
+            if hasattr(
+                self.processing_func, "file_pre_filter"
+            ) and not self.processing_func.file_pre_filter(
+                filepath, self.param_values
+            ):
+                print(
+                    f"⏭  Skipping {os.path.basename(filepath)} "
+                    "(pre-load filter: not needed for merge)"
+                )
+                return None
 
             # Functions taking _source_filepath opt in to lazy input: they
             # either stream from the path themselves or handle a Dask array.
@@ -3272,7 +3267,7 @@ class ProcessingWorker(QThread):
                                 f"Warning: channel {ch_idx} out of range "
                                 f"(0-{num_ch-1}), using full array"
                             )
-                except Exception as _ce:
+                except Exception as _ce:  # noqa: BLE001 - reported; continues with the full array
                     print(f"Warning: channel extraction failed: {_ce}")
 
             # Dimension-order hint as selected in the UI, used below to write
@@ -3528,7 +3523,7 @@ class ProcessingWorker(QThread):
                         "_outer",
                     ]
                     for idx, (img, layer_name) in enumerate(
-                        zip(processed_result, layer_names)
+                        zip(processed_result, layer_names, strict=False)
                     ):
                         if not isinstance(img, np.ndarray):
                             continue
@@ -3819,7 +3814,7 @@ class ProcessingWorker(QThread):
                 else:
                     try:
                         num_ch, ch_axis = detect_channels_for_file(filepath)
-                    except Exception as _de:
+                    except Exception as _de:  # noqa: BLE001 - reported; treated as single-channel
                         num_ch, ch_axis = 1, None
                         print(
                             f"Warning: channel detection for Auto split failed: {_de}"
@@ -4052,7 +4047,7 @@ class FileResultsWidget(QWidget):
     def __init__(
         self,
         viewer: napari.Viewer,
-        file_list: List[str],
+        file_list: list[str],
         input_folder: str,
         input_suffix: str,
     ):
@@ -4287,7 +4282,7 @@ class FileResultsWidget(QWidget):
     # ------------------------------------------------------------------
     # Dimension order
     # ------------------------------------------------------------------
-    def probed_shape(self) -> Optional[Tuple[int, ...]]:
+    def probed_shape(self) -> tuple[int, ...] | None:
         """Shape of the first file in the batch, read from its header."""
         for filepath in self.file_list or []:
             if filepath in self._probed_shape_cache:
@@ -4385,7 +4380,7 @@ class FileResultsWidget(QWidget):
 
         status.setText(
             f"{shape_text} — read as "
-            + " × ".join(f"{a}={n}" for a, n in zip(selected, shape))
+            + " × ".join(f"{a}={n}" for a, n in zip(selected, shape, strict=False))
         )
         status.setStyleSheet("color: gray;")
 
@@ -4634,7 +4629,7 @@ class FileResultsWidget(QWidget):
                     "Loaded cached Cellpose parameters into widget from: "
                     f"{latest_settings}"
                 )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - reported; cached settings are optional
             print(
                 "Warning: could not load cached Cellpose settings into widget "
                 f"({exc})"
@@ -4825,7 +4820,7 @@ class FileResultsWidget(QWidget):
                 r for r in load_runs(path)
                 if is_replayable(r) and r.get("widget") == BATCH_WIDGET
             ]
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - shown to the user in the viewer status
             self.viewer.status = f"Could not read workflow log: {exc}"
             return 0
         self._workflow_runs = runs
@@ -4855,7 +4850,7 @@ class FileResultsWidget(QWidget):
         if index is not None:
             self.apply_workflow_run(self._workflow_runs[index])
 
-    def apply_workflow_run(self, run: Dict[str, Any]) -> bool:
+    def apply_workflow_run(self, run: dict[str, Any]) -> bool:
         """Fill the widget with the settings of a recorded batch run."""
         name = run.get("function")
         if self.processing_selector.findText(name or "") < 0:

@@ -3,7 +3,7 @@
 Registry for batch processing functions.
 """
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 
 class BatchProcessingRegistry:
@@ -20,7 +20,7 @@ class BatchProcessingRegistry:
         name: str,
         suffix: str = "_processed",
         description: str = "",
-        parameters: Optional[Dict[str, Dict[str, Any]]] = None,
+        parameters: dict[str, dict[str, Any]] | None = None,
     ):
         """
         Decorator to register processing functions
@@ -57,13 +57,13 @@ class BatchProcessingRegistry:
         return decorator
 
     @classmethod
-    def get_function_info(cls, name: str) -> Optional[dict]:
+    def get_function_info(cls, name: str) -> dict | None:
         """Thread-safe retrieval"""
         with cls._lock:
             return cls._processing_functions.get(name)
 
     @classmethod
-    def list_functions(cls) -> List[str]:
+    def list_functions(cls) -> list[str]:
         """Thread-safe listing, returns alphabetically sorted list"""
         with cls._lock:
             return sorted(cls._processing_functions.keys())

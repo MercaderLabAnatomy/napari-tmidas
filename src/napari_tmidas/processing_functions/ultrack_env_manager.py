@@ -14,10 +14,8 @@ import platform
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
-from typing import Optional, Dict
 
 from napari_tmidas._env_manager import (
     create_venv,
@@ -53,10 +51,10 @@ def is_env_created(env_name: str = "ultrack") -> bool:
     return env_is_usable(env_dir_for(env_name), ULTRACK_PYTHON)
 
 
-def _get_cuda_version() -> Optional[str]:
+def _get_cuda_version() -> str | None:
     """
     Detect CUDA version from nvidia-smi.
-    
+
     Returns:
     --------
     Optional[str]
@@ -71,7 +69,7 @@ def _get_cuda_version() -> Optional[str]:
         )
         if result.returncode != 0:
             return None
-        
+
         # Parse CUDA version from nvidia-smi output
         # Example line: "CUDA Version: 13.0"
         match = re.search(r"CUDA Version:\s+(\d+\.\d+)", result.stdout)
@@ -92,14 +90,14 @@ def _ensure_scikit_image_fix(env_name: str = "ultrack", log_func=None) -> bool:
     read-only arrays are handled at runtime by the map_array shim injected into
     the tracking script (see create_ultrack_ensemble_script), so no fragile
     source build is attempted here.
-    
+
     Parameters:
     -----------
     env_name : str
         Name of the environment
     log_func : callable
         Optional logging function
-    
+
     Returns:
     --------
     bool
@@ -108,9 +106,9 @@ def _ensure_scikit_image_fix(env_name: str = "ultrack", log_func=None) -> bool:
     def log(msg):
         if log_func:
             log_func(msg)
-    
+
     try:
-        
+
         # Check current scikit-image version
         result = subprocess.run(
             [get_env_python(env_name), "-c",
@@ -119,41 +117,41 @@ def _ensure_scikit_image_fix(env_name: str = "ultrack", log_func=None) -> bool:
             text=True,
             timeout=10
         )
-        
+
         if result.returncode != 0:
             log("Could not check scikit-image version")
             return False
-        
+
         current_version = result.stdout.strip()
         log(f"Current scikit-image version: {current_version}")
-        
+
         # Parse version to check if we have the fix
         # The fix is in scikit-image >= 0.26.1 (released Feb 2026)
         import re
         version_match = re.match(r'(\d+)\.(\d+)\.(\d+)', current_version)
-        
+
         if version_match:
             major, minor, patch = map(int, version_match.groups())
-            
+
             # Check if we have 0.26.1 or later (stable release with fix)
             if (major, minor, patch) >= (0, 26, 1):
                 log("✓ scikit-image has the read-only array fix")
                 return True
-        
+
         # Check if we have the dev version with the fix
         if 'dev' in current_version and '0.26.1' in current_version:
             log("✓ Using scikit-image dev version with read-only array fix")
-            
+
             # Try to upgrade to stable if available
             log("  Checking for stable release...")
             check_result = subprocess.run(
-                pip_command(get_env_python(env_name), "install", 
+                pip_command(get_env_python(env_name), "install",
                  "--dry-run", "--upgrade", "scikit-image>=0.26.1"),
                 capture_output=True,
                 text=True,
                 timeout=30
             )
-            
+
             # If a stable version is available, upgrade
             if check_result.returncode == 0 and '0.26.1' in check_result.stdout and 'dev' not in check_result.stdout:
                 log("  ✓ Stable release available, upgrading...")
@@ -168,9 +166,9 @@ def _ensure_scikit_image_fix(env_name: str = "ultrack", log_func=None) -> bool:
                     log("  ✓ Upgraded to stable scikit-image")
                 else:
                     log("  Keeping dev version")
-            
+
             return True
-        
+
         # No released scikit-image has the const-buffer fix yet (<= 0.26.0),
         # and building from git main is slow and fragile. The tracking script
         # applies a runtime map_array shim that copies read-only buffers, so we
@@ -181,7 +179,7 @@ def _ensure_scikit_image_fix(env_name: str = "ultrack", log_func=None) -> bool:
         )
         return True
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - reported; False means it failed
         log(f"Error managing scikit-image: {e}")
         return False
 
@@ -189,19 +187,19 @@ def _ensure_scikit_image_fix(env_name: str = "ultrack", log_func=None) -> bool:
 def _patch_ultrack_xp(env_name: str = "ultrack", log_func=None) -> bool:
     """
     Patch ultrack's cuda.py to fix xp import bug when CUDA is disabled.
-    
+
     Bug: When CuPy is installed but CUDA is not available (e.g., CUDA_VISIBLE_DEVICES=''),
     ultrack sets cp=None but forgets to set xp=np, causing ImportError.
-    
+
     Fix: Add 'xp = np' when CUDA is not available.
-    
+
     Parameters:
     -----------
     env_name : str
         Name of the environment
     log_func : callable
         Optional logging function
-    
+
     Returns:
     --------
     bool
@@ -210,69 +208,67 @@ def _patch_ultrack_xp(env_name: str = "ultrack", log_func=None) -> bool:
     def log(msg):
         if log_func:
             log_func(msg)
-    
+
     try:
-        
+
         # Get Python site-packages path in the environment
         result = subprocess.run(
-            [get_env_python(env_name), "-c", 
+            [get_env_python(env_name), "-c",
              "import site; print(site.getsitepackages()[0])"],
             capture_output=True,
             text=True,
             timeout=10
         )
-        
+
         if result.returncode != 0:
             log(f"Could not get site-packages path: {result.stderr}")
             return False
-        
+
         site_packages = result.stdout.strip()
         cuda_py_path = Path(site_packages) / "ultrack" / "utils" / "cuda.py"
-        
+
         if not cuda_py_path.exists():
             log(f"ultrack/utils/cuda.py not found at {cuda_py_path}")
             return False
-        
+
         # Read the file
-        with open(cuda_py_path, 'r') as f:
+        with open(cuda_py_path) as f:
             content = f.read()
-        
+
         # Check if already patched
-        if "xp = np" in content and "cupy found but cuda is not available" in content:
-            # Check the exact context to see if it's already fixed
-            if """    if not cp.cuda.is_available():
+        if """    if not cp.cuda.is_available():
         cp = None
         xp = np
         LOG.info("cupy found but cuda is not available.")""" in content:
-                log("ultrack already patched")
-                return True
-        
+            log("ultrack already patched")
+            return True
+
         # Apply the patch
         old_code = """    if not cp.cuda.is_available():
         cp = None
         LOG.info("cupy found but cuda is not available.")
     else:"""
-        
+
         new_code = """    if not cp.cuda.is_available():
         cp = None
         xp = np
         LOG.info("cupy found but cuda is not available.")
     else:"""
-        
+
         if old_code not in content:
             log("ultrack code structure different than expected - patch may not be needed")
             return True  # Not a failure, just different version
-        
+
         content = content.replace(old_code, new_code)
-        
+
         # Write back
         with open(cuda_py_path, 'w') as f:
             f.write(content)
-        
-        log(f"Patched ultrack/utils/cuda.py to fix xp import bug")
+
+        log("Patched ultrack/utils/cuda.py to fix xp import bug")
         return True
-        
-    except Exception as e:
+
+    except Exception as e:  # noqa: BLE001 - reported; False means it failed
         log(f"Error patching ultrack: {e}")
         return False
 
@@ -280,22 +276,22 @@ def _patch_ultrack_xp(env_name: str = "ultrack", log_func=None) -> bool:
 def _patch_ultrack_readonly_arrays(env_name: str, log_func=None) -> bool:
     """
     Patch ultrack to handle read-only zarr arrays without making copies.
-    
+
     Fixes: ValueError: buffer source array is read-only
-    
+
     The issue occurs when ultrack's solver uses fancy indexing on read-only
     zarr arrays. This patch ensures arrays are writable before fancy indexing
     without making full copies (only copy if necessary).
-    
+
     Based on: https://github.com/royerlab/ultrack/pull/260
-    
+
     Parameters:
     -----------
     env_name : str
         Name of the environment
     log_func : callable
         Optional logging function
-    
+
     Returns:
     --------
     bool
@@ -304,65 +300,65 @@ def _patch_ultrack_readonly_arrays(env_name: str, log_func=None) -> bool:
     def log(msg):
         if log_func:
             log_func(msg)
-    
+
     try:
-        
+
         # Get Python site-packages path in the environment
         result = subprocess.run(
-            [get_env_python(env_name), "-c", 
+            [get_env_python(env_name), "-c",
              "import site; print(site.getsitepackages()[0])"],
             capture_output=True,
             text=True,
             timeout=10
         )
-        
+
         if result.returncode != 0:
             log(f"Could not get site-packages path: {result.stderr}")
             return False
-        
+
         site_packages = result.stdout.strip()
         solver_path = Path(site_packages) / "ultrack" / "core" / "solve" / "solver" / "mip_solver.py"
-        
+
         if not solver_path.exists():
             log(f"ultrack solver not found at {solver_path}")
             return False
-        
+
         # Read the file
-        with open(solver_path, 'r') as f:
+        with open(solver_path) as f:
             content = f.read()
-        
+
         # Check if already patched
         if "# PATCH: Ensure arrays are writable" in content:
             log("ultrack solver already patched for read-only arrays")
             return True
-        
+
         # Patch the add_edges method
         old_code = '''        sources = self._forward_map[np.asarray(sources, dtype=int)]
         targets = self._forward_map[np.asarray(targets, dtype=int)]'''
-        
+
         new_code = '''        # PATCH: Ensure arrays are writable for scikit-image ArrayMapper
         # Always copy to avoid "buffer source array is read-only" error
         # These are small node ID arrays (~MB), not full image data (~GB)
         sources_arr = np.array(sources, dtype=int, copy=True)
         sources = self._forward_map[sources_arr]
-        
+
         targets_arr = np.array(targets, dtype=int, copy=True)
         targets = self._forward_map[targets_arr]'''
-        
+
         if old_code not in content:
             log("ultrack solver code structure different than expected")
             return True  # Not a failure, might be a different version
-        
+
         content = content.replace(old_code, new_code)
-        
+
         # Write back
         with open(solver_path, 'w') as f:
             f.write(content)
-        
-        log(f"Patched ultrack solver to handle read-only arrays")
+
+        log("Patched ultrack solver to handle read-only arrays")
         return True
-        
-    except Exception as e:
+
+    except Exception as e:  # noqa: BLE001 - reported; False means it failed
         log(f"Error patching ultrack solver: {e}")
         return False
 
@@ -370,20 +366,20 @@ def _patch_ultrack_readonly_arrays(env_name: str, log_func=None) -> bool:
 def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> bool:
     """
     Create a dedicated virtual environment for ultrack with all dependencies.
-    
+
     This function:
     1. Creates a new virtual environment with Python 3.11
     2. Installs ultrack and its scientific stack from PyPI
     3. Attempts to install CuPy for GPU acceleration (optional)
     4. Pins scipy to version 1.14 to avoid binary compatibility issues
-    
+
     Parameters:
     -----------
     env_name : str
         Name for the environment (default: "ultrack")
     progress_callback : callable, optional
         Function to call with progress messages
-    
+
     Returns:
     --------
     bool
@@ -395,7 +391,7 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
             progress_callback(msg)
         else:
             print(msg)
-    
+
     try:
         env_dir = env_dir_for(env_name)
 
@@ -407,7 +403,7 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
             log(f"Failed to create environment: {e}")
             return False
         log("✓ Environment created")
-        
+
         # Step 2: Install the core scientific packages first
         log("Installing core scientific packages...")
         core_packages = [
@@ -416,7 +412,7 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
             "pandas",
             "scikit-image",
         ]
-        
+
         result = subprocess.run(
             pip_command(get_env_python(env_name), "install", *core_packages),
             capture_output=True,
@@ -428,15 +424,15 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
             log("Will try to continue with the remaining packages...")
         else:
             log(f"✓ Installed {len(core_packages)} core packages")
-        
+
         # Step 3: Install PyTorch (for GPU-accelerated labels_to_contours)
         cuda_version = _get_cuda_version()
         log("Installing PyTorch...")
-        
+
         if cuda_version:
             cuda_major = int(float(cuda_version))
             log(f"  NVIDIA GPU detected (CUDA {cuda_version})")
-            
+
             # Install PyTorch with CUDA support
             # PyTorch 2.5+ supports Blackwell (sm_120)
             log("  Installing PyTorch with CUDA support...")
@@ -446,7 +442,7 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
             else:
                 # CUDA 11.x
                 torch_index = "https://download.pytorch.org/whl/cu118"
-            
+
             result = subprocess.run(
                 pip_command(
                     get_env_python(env_name),
@@ -473,21 +469,21 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
                     log("  ✓ Installed PyTorch (CPU-only)")
             else:
                 log("  ✓ Installed PyTorch with CUDA support")
-                
+
                 # Test PyTorch GPU compatibility (especially for Blackwell sm_120)
                 log("  Testing PyTorch GPU compatibility...")
                 test_result = subprocess.run(
                     [get_env_python(env_name), "-c",
-                     "import torch; import warnings; warnings.filterwarnings('error'); "
+                     ("import torch; import warnings; warnings.filterwarnings('error'); "
                      "d = 'cuda' if torch.cuda.is_available() else 'cpu'; "
                      "t = torch.ones((10, 10), device=d); "
                      "r = t.sum(); "
-                     "print(f'SUCCESS:{torch.cuda.get_device_name(0) if d==\"cuda\" else \"CPU\"}:{torch.cuda.get_device_properties(0).major}{torch.cuda.get_device_properties(0).minor if d==\"cuda\" else \"\"}')"],
+                     "print(f'SUCCESS:{torch.cuda.get_device_name(0) if d==\"cuda\" else \"CPU\"}:{torch.cuda.get_device_properties(0).major}{torch.cuda.get_device_properties(0).minor if d==\"cuda\" else \"\"}')")],
                     capture_output=True,
                     text=True,
                     timeout=30
                 )
-                
+
                 if "SUCCESS:" in test_result.stdout:
                     device_info = test_result.stdout.strip().split(":")
                     log(f"    ✓ GPU works: {device_info[1]}")
@@ -502,7 +498,7 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
                     log(f"      {env_python} -m pip install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/cu130")
                     log("    OR use CPU mode (works reliably without GPU)")
                 else:
-                    log(f"    ⚠ GPU test inconclusive, but installation successful")
+                    log("    ⚠ GPU test inconclusive, but installation successful")
         else:
             # No GPU: install CPU-only PyTorch
             log("  No NVIDIA GPU detected, installing CPU-only PyTorch...")
@@ -516,7 +512,7 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
                 log("  ✓ Installed PyTorch (CPU-only)")
             else:
                 log(f"  ⚠ Failed to install PyTorch: {result.stderr}")
-        
+
         # Step 4: Install ultrack and related packages from pip
         log("Installing ultrack and dependencies from pip...")
         pip_packages = [
@@ -524,7 +520,7 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
             "zarr",     # Zarr array storage (v3+ recommended)
             "tifffile",
         ]
-        
+
         result = subprocess.run(
             pip_command(get_env_python(env_name), "install", *pip_packages),
             capture_output=True,
@@ -536,12 +532,12 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
             return False
         else:
             log(f"✓ Installed {len(pip_packages)} packages from pip")
-        
+
         # Step 5: Check for NVIDIA GPU and install CuPy (legacy support)
         # Note: PyTorch is now the primary GPU backend, but CuPy kept for compatibility
         if cuda_version:
             log("Installing CuPy (legacy GPU support)...")
-            
+
             # Determine which CuPy package to install based on CUDA version
             cuda_major = int(float(cuda_version))
             if cuda_major >= 13:
@@ -550,7 +546,7 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
                 cupy_package = "cupy-cuda12x"
             else:
                 cupy_package = "cupy-cuda11x"
-            
+
             # For Blackwell (sm_120) support, we need CuPy 13.3.0+ with CUDA 12.6+
             # Try to install the latest version to maximize GPU architecture support
             log(f"  Installing latest {cupy_package} for Blackwell GPU support...")
@@ -565,7 +561,7 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
             else:
                 log(f"  ⚠ Failed to install {cupy_package}: {result.stderr}")
                 log("  GPU acceleration will not be available")
-            
+
             # Install cucim for GPU-accelerated image processing. PyPI
             # only has Linux wheels, for CUDA 12 and 13.
             if platform.system() != "Linux" or cuda_major < 12:
@@ -585,7 +581,7 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
                     log(f"  ⚠ Failed to install {cucim_package}: {result.stderr}")
         else:
             log("ℹ No NVIDIA GPU detected. Installing CPU-only version.")
-        
+
         # Step 5: Test GPU availability if CuPy was installed (informational only)
         if cuda_version:
             log("Testing GPU detection (informational only - GPU currently not used)...")
@@ -594,71 +590,71 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
                 log(f"  ✓ GPU ready for future use: {test_result['device_name']}")
                 log(f"    Compute capability: {test_result['compute_capability']}")
                 log(f"    Memory: {test_result['memory_gb']:.1f} GB")
-                log(f"    Compatible with Ada architecture (sm_89) and older")
+                log("    Compatible with Ada architecture (sm_89) and older")
             else:
                 error_msg = test_result.get('error', 'Unknown reason')
                 if 'CUDA_ERROR_NO_BINARY_FOR_GPU' in error_msg or 'sm_12' in error_msg:
-                    log(f"  ℹ Newer GPU architecture detected (Blackwell)")
-                    log(f"    CuPy installed but will use CPU mode (normal behavior)")
+                    log("  ℹ Newer GPU architecture detected (Blackwell)")
+                    log("    CuPy installed but will use CPU mode (normal behavior)")
                 else:
                     log(f"  ℹ GPU test: {error_msg}")
-                log(f"  → CPU processing active (works fine for all users)")
-        
+                log("  → CPU processing active (works fine for all users)")
+
         # Step 6: Verify critical packages are installed
         log("Verifying package installation...")
         critical_packages = ["ultrack", "zarr", "numpy", "scipy", "tifffile"]
         missing_packages = []
-        
+
         for pkg in critical_packages:
             if not is_package_installed(pkg, env_name):
                 missing_packages.append(pkg)
-        
+
         if missing_packages:
             log(f"✗ ERROR: Critical packages missing: {', '.join(missing_packages)}")
             log("Environment creation failed. Please try recreating the environment.")
             return False
         else:
             log(f"✓ All {len(critical_packages)} critical packages verified")
-        
+
         # Step 7: Patch ultrack to fix xp import bug when CUDA is disabled
         log("Applying compatibility patches...")
         if not _patch_ultrack_xp(env_name, log):
             log("  ⚠ Warning: Failed to apply ultrack patch (may cause issues with CPU mode)")
         else:
             log("  ✓ ultrack patched for CPU mode compatibility")
-        
+
         # Patch ultrack to handle read-only zarr arrays (fixes solver errors)
         if not _patch_ultrack_readonly_arrays(env_name, log):
             log("  ⚠ Warning: Failed to patch read-only array handling")
         else:
             log("  ✓ ultrack patched for read-only array compatibility")
-        
+
         # Ensure scikit-image has the read-only array fix
         if not _ensure_scikit_image_fix(env_name, log):
             log("  ⚠ Warning: Could not verify scikit-image fix")
         else:
             log("  ✓ scikit-image has read-only array fix")
-        
+
         log(f"✓ Environment '{env_name}' created successfully")
         log("  Processing mode: CPU-only (reliable across all systems)")
         if cuda_version:
             log("  GPU packages installed and ready for future ultrack updates")
         return True
-        
-    except Exception as e:
+
+    except Exception as e:  # noqa: BLE001 - reported; False means it failed
         log(f"Error creating environment: {e}")
         return False
 
 
-def check_gpu_available(env_name: str = "ultrack") -> Dict[str, any]:
+def check_gpu_available(env_name: str = "ultrack") -> dict[str, any]:
     """
     Check if GPU acceleration is available in the ultrack environment.
-    
+
     Parameters:
     -----------
     env_name : str
         Name of the environment
-    
+
     Returns:
     --------
     Dict[str, any]
@@ -670,7 +666,7 @@ def check_gpu_available(env_name: str = "ultrack") -> Dict[str, any]:
         - 'error': str - Error message if not available
     """
     try:
-        
+
         # Create a simple test script
         test_script = """
 import sys
@@ -679,23 +675,23 @@ try:
     if not cp.cuda.is_available():
         print("ERROR:CUDA not available")
         sys.exit(1)
-    
+
     device = cp.cuda.Device()
     props = cp.cuda.runtime.getDeviceProperties(device.id)
     compute_cap = device.compute_capability
-    
+
     # Test actual kernel compilation (this is where Blackwell fails)
     test_arr = cp.array([1, 2, 3])
     _ = test_arr > 0
     cp.cuda.Device().synchronize()
-    
+
     # If we got here, GPU works!
     print(f"SUCCESS:{props['name'].decode()}:{compute_cap[0]}.{compute_cap[1]}:{props['totalGlobalMem'] / 1024**3:.1f}")
 except Exception as e:
     print(f"ERROR:{type(e).__name__}: {e}")
     sys.exit(1)
 """
-        
+
         # Run the test in the ultrack environment
         result = subprocess.run(
             [get_env_python(env_name), "-c", test_script],
@@ -703,9 +699,9 @@ except Exception as e:
             text=True,
             timeout=30
         )
-        
+
         output = result.stdout.strip()
-        
+
         if output.startswith("SUCCESS:"):
             _, device_name, compute_cap, memory_gb = output.split(":")
             return {
@@ -720,8 +716,8 @@ except Exception as e:
                 "available": False,
                 "error": error_msg,
             }
-    
-    except Exception as e:
+
+    except Exception as e:  # noqa: BLE001 - returned as the status
         return {
             "available": False,
             "error": str(e),
@@ -731,14 +727,14 @@ except Exception as e:
 def is_package_installed(package_name: str, env_name: str = "ultrack") -> bool:
     """
     Check if a package is installed in the specified environment.
-    
+
     Parameters:
     -----------
     package_name : str
         Name of the package to check
     env_name : str
         Name of the environment
-    
+
     Returns:
     --------
     bool
@@ -751,28 +747,28 @@ def is_package_installed(package_name: str, env_name: str = "ultrack") -> bool:
             timeout=10
         )
         return result.returncode == 0
-    except Exception:
+    except Exception:  # noqa: BLE001 - a failed probe means not available
         return False
 
 
 def setup_gurobi_license(license_key: str, env_name: str = "ultrack") -> bool:
     """
     Set up Gurobi license in the ultrack environment.
-    
+
     Parameters:
     -----------
     license_key : str
         Gurobi license key
     env_name : str
         Name of the environment
-    
+
     Returns:
     --------
     bool
         True if successful, False otherwise
     """
     try:
-        
+
         # Install gurobi if not already installed
         if not is_package_installed("gurobipy", env_name):
             print("Installing Gurobi...")
@@ -785,7 +781,7 @@ def setup_gurobi_license(license_key: str, env_name: str = "ultrack") -> bool:
             if result.returncode != 0:
                 print(f"Failed to install Gurobi: {result.stderr}")
                 return False
-        
+
         # grbgetkey ships with a full Gurobi install, not the gurobipy
         # wheel. Without it, point the tracker's gurobi_license parameter
         # (GRB_LICENSE_FILE) at an existing .lic file instead.
@@ -806,15 +802,15 @@ def setup_gurobi_license(license_key: str, env_name: str = "ultrack") -> bool:
             text=True,
             timeout=60
         )
-        
+
         if result.returncode == 0:
             print("✓ Gurobi license activated")
             return True
         else:
             print(f"Failed to activate license: {result.stderr}")
             return False
-    
-    except Exception as e:
+
+    except Exception as e:  # noqa: BLE001 - reported; False means it failed
         print(f"Error setting up Gurobi: {e}")
         return False
 
@@ -823,10 +819,10 @@ def run_ultrack_in_env(
     script_content: str,
     env_name: str = "ultrack",
     progress_callback=None,
-    input_file: Optional[str] = None,
-    output_file: Optional[str] = None,
-    extra_env: Optional[Dict[str, str]] = None,
-) -> Dict[str, any]:
+    input_file: str | None = None,
+    output_file: str | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> dict[str, any]:
     """
     Run a Python script in the ultrack environment.
 
@@ -861,7 +857,7 @@ def run_ultrack_in_env(
             progress_callback(msg)
         else:
             print(msg)
-    
+
     try:
 
         # Write script to temporary file
@@ -893,7 +889,7 @@ def run_ultrack_in_env(
                 bufsize=1,  # Line buffered
                 env=run_env,
             )
-            
+
             output_lines = []
             for line in process.stdout:
                 output_lines.append(line)
@@ -901,7 +897,7 @@ def run_ultrack_in_env(
                     progress_callback(line.rstrip())
                 else:
                     print(line, end='', flush=True)
-            
+
             try:
                 process.wait(timeout=7200)  # 2 hour timeout
             except subprocess.TimeoutExpired:
@@ -912,26 +908,26 @@ def run_ultrack_in_env(
                     "output": ''.join(output_lines),
                     "error": "Process timed out after 2 hours",
                 }
-            
+
             success = process.returncode == 0
-            
+
             if success:
                 log("✓ Tracking completed successfully")
             else:
                 log(f"✗ Tracking failed with return code {process.returncode}")
-            
+
             return {
                 "success": success,
                 "output": ''.join(output_lines),
                 "error": "" if success else ''.join(output_lines[-50:]),  # Last 50 lines on error
             }
-        
+
         finally:
             # Clean up temporary script
             if Path(script_path).exists():
                 Path(script_path).unlink()
-    
-    except Exception as e:
+
+    except Exception as e:  # noqa: BLE001 - returned as a failed run
         log(f"✗ Error running ultrack: {e}")
         return {
             "success": False,
@@ -943,47 +939,47 @@ def run_ultrack_in_env(
 class UltrackEnvironmentManager:
     """
     Backwards compatibility wrapper for ultrack environment management.
-    
+
     This class provides the same interface as the original implementation,
     but delegates to module-level functions.
     """
-    
+
     def __init__(self, env_name: str = "ultrack"):
         """Initialize the environment manager."""
         self.env_name = env_name
-    
+
     def is_env_created(self) -> bool:
         """Check if environment exists."""
         return is_env_created(self.env_name)
-    
+
     def create_env(self, progress_callback=None) -> bool:
         """Create the ultrack environment."""
         return create_ultrack_env(self.env_name, progress_callback)
-    
+
     def is_package_installed(self, package_name: str = "ultrack") -> bool:
         """Check if a package is installed."""
         return is_package_installed(package_name, self.env_name)
-    
-    def check_gpu_available(self) -> Dict[str, any]:
+
+    def check_gpu_available(self) -> dict[str, any]:
         """Check GPU availability."""
         return check_gpu_available(self.env_name)
-    
+
     def _check_gpu_available(self) -> bool:
         """Check if GPU is available (simplified boolean result)."""
         result = check_gpu_available(self.env_name)
         return result.get("available", False)
-    
+
     def setup_gurobi_license(self, license_key: str) -> bool:
         """Setup Gurobi license."""
         return setup_gurobi_license(license_key, self.env_name)
-    
+
     def run_in_env(
         self,
         script_content: str,
         progress_callback=None,
-        input_file: Optional[str] = None,
-        output_file: Optional[str] = None,
-    ) -> Dict[str, any]:
+        input_file: str | None = None,
+        output_file: str | None = None,
+    ) -> dict[str, any]:
         """Run a script in the environment."""
         return run_ultrack_in_env(
             script_content=script_content,

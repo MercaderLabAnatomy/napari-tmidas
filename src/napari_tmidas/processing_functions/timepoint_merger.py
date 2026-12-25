@@ -12,7 +12,6 @@ then loading ALL files from that folder to create a merged time series.
 
 import os
 import re
-from typing import List, Tuple
 
 import numpy as np
 import tifffile
@@ -57,7 +56,7 @@ def reset_timepoint_merger_cache():
     print("🔄 Timepoint merger cache cleared")
 
 
-def natural_sort_key(filename: str) -> List:
+def natural_sort_key(filename: str) -> list:
     """
     Generate a key for natural sorting of filenames containing numbers.
 
@@ -72,8 +71,8 @@ def natural_sort_key(filename: str) -> List:
 
 
 def find_timepoint_images(
-    folder_path: str, file_extensions: List[str] = None
-) -> List[str]:
+    folder_path: str, file_extensions: list[str] = None
+) -> list[str]:
     """
     Find and sort image files in a folder.
 
@@ -111,8 +110,8 @@ def find_timepoint_images(
 
 
 def _resolve_merge_order(
-    first_shape: Tuple[int, ...], dimension_order: str = "auto"
-) -> Tuple[str, str, bool]:
+    first_shape: tuple[int, ...], dimension_order: str = "auto"
+) -> tuple[str, str, bool]:
     """
     How files of `first_shape` merge: (input order, output order, joins_time).
 
@@ -162,14 +161,14 @@ def _resolve_merge_order(
 
 
 def _merged_shape(
-    first_shape: Tuple[int, ...], n_files: int, joins_time: bool
-) -> Tuple[int, ...]:
+    first_shape: tuple[int, ...], n_files: int, joins_time: bool
+) -> tuple[int, ...]:
     if joins_time:
         return (n_files * first_shape[0],) + tuple(first_shape[1:])
     return (n_files,) + tuple(first_shape)
 
 
-def _iter_validated_images(image_files: List[str], first_image: np.ndarray):
+def _iter_validated_images(image_files: list[str], first_image: np.ndarray):
     """
     Yield each file's array in order, `first_image` standing in for the
     first: same shape as it or ValueError, cast to its dtype with a warning.
@@ -197,8 +196,8 @@ def _iter_validated_images(image_files: List[str], first_image: np.ndarray):
 
 
 def load_and_validate_images(
-    image_files: List[str], dimension_order: str = "auto"
-) -> Tuple[np.ndarray, str]:
+    image_files: list[str], dimension_order: str = "auto"
+) -> tuple[np.ndarray, str]:
     """
     Load all images and validate they have consistent dimensions.
 
@@ -242,8 +241,8 @@ def load_and_validate_images(
 
 
 def _write_time_series(
-    image_files: List[str], dimension_order: str, output_path: str
-) -> Tuple[Tuple[int, ...], str, float]:
+    image_files: list[str], dimension_order: str, output_path: str
+) -> tuple[tuple[int, ...], str, float]:
     """
     Merge `image_files` into an OME-TIFF at `output_path`, one YX plane at a
     time: only one input file is in memory at once, never the series.

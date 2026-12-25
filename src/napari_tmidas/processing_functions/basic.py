@@ -3,15 +3,15 @@
 Basic image processing functions
 """
 import concurrent.futures
-import json
+import contextlib
 import inspect
+import json
 import os
 import shutil
 import threading
 import traceback
 import warnings
 from pathlib import Path
-from typing import Dict, List, Optional
 
 import numpy as np
 
@@ -53,10 +53,8 @@ def _read_zarr_root_attrs(image_path, root=None):
     attrs = {}
 
     if root is not None and hasattr(root, "attrs"):
-        try:
+        with contextlib.suppress(TypeError, ValueError):
             attrs.update(dict(root.attrs))
-        except (TypeError, ValueError):
-            pass
 
     zattrs_path = os.path.join(image_path, ".zattrs")
     if os.path.exists(zattrs_path):
@@ -110,7 +108,7 @@ def _resolve_dataset_path(root, preferred_path=None):
         try:
             root[candidate]
             return candidate
-        except Exception:
+        except Exception:  # noqa: BLE001 - not a readable dataset, try the next candidate
             continue
 
     if hasattr(root, "arrays"):
@@ -241,8 +239,8 @@ def get_timepoint_count(image_path):
 
 
 def sort_files_by_timepoints(
-    file_list: List[str], output_folder: str
-) -> Dict[int, List[str]]:
+    file_list: list[str], output_folder: str
+) -> dict[int, list[str]]:
     """
     Sort a list of image files into timepoint subfolders.
 
@@ -742,7 +740,7 @@ def intersect_label_images(
     image: np.ndarray,
     primary_suffix: str = "_a.tif",
     secondary_suffix: str = "_b.tif",
-    _source_filepath: Optional[str] = None,
+    _source_filepath: str | None = None,
 ) -> np.ndarray:
     """Return the intersection of two paired label images.
 
@@ -1203,7 +1201,7 @@ def split_channels(
     time_steps: int = 0,
     output_format: str = "python",
     sort_by_timepoints: bool = False,
-    _source_filepath: Optional[str] = None,
+    _source_filepath: str | None = None,
 ) -> np.ndarray:
     """
     Split the image into separate channels based on the specified number of channels.
@@ -1473,8 +1471,6 @@ def merge_channels(
     is returned as a numpy ndarray (legacy / test path).
     """
     import re
-    import shutil
-    import tempfile
 
     # ------------------------------------------------------------------
     # 1. Resolve the current file path
@@ -1524,10 +1520,10 @@ def merge_channels(
                 _series = _tf.series[0]
                 _hdr_shape = tuple(_series.shape)
                 _hdr_dtype = np.dtype(_series.dtype)
-        except Exception as _e:
+        except Exception as _e:  # noqa: BLE001 - re-raised with the file name
             raise ValueError(
                 f"merge_channels: cannot read header from {_source_filepath}: {_e}"
-            )
+            ) from _e
     else:
         _hdr_shape = image.shape
         _hdr_dtype = image.dtype
@@ -1646,10 +1642,8 @@ def merge_channels(
             )
         except Exception:
             if os.path.exists(output_path):
-                try:
+                with contextlib.suppress(OSError):
                     os.remove(output_path)
-                except OSError:
-                    pass
             raise
 
         try:
@@ -1662,7 +1656,7 @@ def merge_channels(
 
                 try:
                     src = tifffile.memmap(ch_path)   # zero-RAM source view
-                except Exception:
+                except Exception:  # noqa: BLE001 - cannot be memory-mapped, read below instead
                     src = None                        # compressed → read below
 
                 if ndim_in >= 4:
@@ -1688,10 +1682,8 @@ def merge_channels(
             # UnboundLocalError and mask the error we are re-raising here.
             out_mm = None
             if os.path.exists(output_path):
-                try:
+                with contextlib.suppress(OSError):
                     os.remove(output_path)
-                except OSError:
-                    pass
             raise
         finally:
             out_mm = None  # flush OS pages to disk
@@ -1729,14 +1721,14 @@ def merge_channels(
                 else:
                     merged[i] = ch_data
                 del ch_data
-            except Exception:
+            except Exception:  # noqa: BLE001 - falls back to the skimage reader
                 from skimage.io import imread as _imread
                 ch_data = _imread(ch_path)
                 if ch_data.shape != image_shape:
                     raise ValueError(
                         f"Channel {ch_num} has different shape: "
                         f"{ch_data.shape} vs {image_shape}"
-                    )
+                    ) from None
                 if c_axis == 1:
                     for t in range(image_shape[0]):
                         merged[t, i] = ch_data[t]
@@ -1947,7 +1939,7 @@ def split_tzyx_stack(
     preserve_scale: bool = True,
     use_compression: bool = True,
     num_workers: int = 1,
-    _source_filepath: Optional[str] = None,
+    _source_filepath: str | None = None,
 ) -> np.ndarray:
     """
     Split a 4D TZYX stack into separate 3D ZYX TIF files using parallel processing.
@@ -2234,7 +2226,7 @@ try:
                         physical_scale = _extract_source_physical_scale(
                             filepath, "ZYX"
                         )
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001 - reported; continues without a physical scale
                         print(
                             f"Warning: Could not read original physical scale: {e}"
                         )

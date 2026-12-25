@@ -7,8 +7,8 @@ they cannot read gets ``None`` ("cannot tell"), not an error.
 """
 
 import os
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
 
 import numpy as np
 
@@ -17,7 +17,7 @@ import numpy as np
 _IMAGE_SUFFIXES = (".tif", ".tiff", ".zarr")
 
 
-def output_is_all_zero(path: str) -> Optional[bool]:
+def output_is_all_zero(path: str) -> bool | None:
     """
     Whether every pixel of the image at ``path`` is zero.
 
@@ -44,7 +44,7 @@ def output_is_all_zero(path: str) -> Optional[bool]:
         return None
 
 
-def expected_physical_sizes(metadata: dict) -> Dict[str, float]:
+def expected_physical_sizes(metadata: dict) -> dict[str, float]:
     """
     Pixel size in µm per axis that a converter loader reported.
 
@@ -55,7 +55,7 @@ def expected_physical_sizes(metadata: dict) -> Dict[str, float]:
     resolution = metadata.get("resolution")
     try:
         if resolution and len(resolution) >= 2:
-            for axis, value in zip("XY", resolution):
+            for axis, value in zip("XY", resolution, strict=False):
                 if float(value) > 0:
                     sizes[axis] = 1.0 / float(value)
     except (TypeError, ValueError):
@@ -88,7 +88,7 @@ def _read_shape_dtype(path: str):
     return tuple(int(s) for s in array.shape), np.dtype(array.dtype)
 
 
-def read_physical_sizes(path: str) -> Dict[str, float]:
+def read_physical_sizes(path: str) -> dict[str, float]:
     """Pixel size in µm per axis (X, Y, Z) as stored in an output file."""
     from napari_tmidas.processing_functions.ome_output_utils import (
         _extract_source_physical_scale,
@@ -127,7 +127,7 @@ def read_physical_sizes(path: str) -> Dict[str, float]:
 
 def check_converted_output(
     path: str, shape: tuple, dtype, metadata: dict
-) -> List[str]:
+) -> list[str]:
     """
     Read a converted file back and list how it differs from its source.
 
@@ -173,7 +173,7 @@ def check_converted_output(
     return problems
 
 
-def result_output_paths(result: dict) -> List[str]:
+def result_output_paths(result: dict) -> list[str]:
     """Every output path named in a batch worker result dict."""
     paths = []
     if result.get("processed_file"):
@@ -184,7 +184,7 @@ def result_output_paths(result: dict) -> List[str]:
     return [str(p) for p in paths]
 
 
-def all_zero_outputs(paths: Iterable[str]) -> List[str]:
+def all_zero_outputs(paths: Iterable[str]) -> list[str]:
     """Basenames of the outputs in ``paths`` that are entirely zero."""
     return [
         os.path.basename(str(p).rstrip("/"))

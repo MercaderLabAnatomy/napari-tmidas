@@ -8,7 +8,6 @@ including Noise2Void (N2V) and CARE models. The functions support both 2D and 3D
 The functions will automatically create and manage a dedicated environment for CAREamics
 if it's not already installed in the main environment.
 """
-import os
 
 import numpy as np
 
@@ -95,9 +94,9 @@ def careamics_denoise(
     Denoise images using CAREamics models (Noise2Void or CARE).
 
     This function loads a CAREamics model from a checkpoint file or pretrained model
-    identifier and uses it to denoise the input image. The function supports YX (2D), 
-    ZYX (3D), TYX (2D with time), and TZYX (3D with time) data formats. For data with 
-    time dimension, the function iterates through each timepoint, similar to other 
+    identifier and uses it to denoise the input image. The function supports YX (2D),
+    ZYX (3D), TYX (2D with time), and TZYX (3D with time) data formats. For data with
+    time dimension, the function iterates through each timepoint, similar to other
     processing functions.
 
     Implementation follows CAREamics tutorials:
@@ -161,7 +160,7 @@ def careamics_denoise(
         print(f"Error parsing tile_size '{tile_size}': {e}")
         print("Using defaults: 128,128,32")
         tile_size_x, tile_size_y, tile_size_z = 128, 128, 32
-    
+
     try:
         overlap_parts = [int(x.strip()) for x in tile_overlap.split(',')]
         if len(overlap_parts) == 2:
@@ -175,7 +174,7 @@ def careamics_denoise(
         print(f"Error parsing tile_overlap '{tile_overlap}': {e}")
         print("Using defaults: 48,48,8")
         tile_overlap_x, tile_overlap_y, tile_overlap_z = 48, 48, 8
-    
+
     # Check if checkpoint/model identifier is provided
     if not checkpoint_path:
         print("=" * 70)
@@ -234,7 +233,7 @@ def careamics_denoise(
             try:
                 careamist = CAREamist(checkpoint_path)
                 print("✓ Model loaded successfully\n")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - reported with troubleshooting hints
                 print(f"✗ Error loading model: {e}")
                 print("\nTroubleshooting:")
                 print("- Ensure checkpoint file exists and is not corrupted")
@@ -249,10 +248,9 @@ def careamics_denoise(
             if ndim == 2:
                 # YX format - 2D image
                 print("Format: 2D (YX)")
-                axes = "YX"
                 tile_size = (tile_size_y, tile_size_x)
                 tile_overlap = (tile_overlap_y, tile_overlap_x)
-                
+
                 prediction = careamist.predict(
                     source=image,
                     tile_size=tile_size,
@@ -260,7 +258,7 @@ def careamics_denoise(
                     batch_size=batch_size,
                     tta=use_tta,
                 )
-                
+
                 # Squeeze output to match input shape
                 prediction = np.squeeze(prediction)
                 print(f"✓ Denoising complete. Output: {prediction.shape}\n")
@@ -273,17 +271,16 @@ def careamics_denoise(
                     # Likely TYX - iterate through time
                     print(f"Format: TYX (2D+time, T={image.shape[0]})")
                     t_size = image.shape[0]
-                    axes = "YX"
                     tile_size = (tile_size_y, tile_size_x)
                     tile_overlap = (tile_overlap_y, tile_overlap_x)
-                    
+
                     # Initialize result array
                     result = np.zeros_like(image)
-                    
+
                     # Process each timepoint
                     for t in range(t_size):
                         print(f"  Timepoint {t+1}/{t_size}...", end=" ")
-                        
+
                         prediction = careamist.predict(
                             source=image[t],
                             tile_size=tile_size,
@@ -291,20 +288,19 @@ def careamics_denoise(
                             batch_size=batch_size,
                             tta=use_tta,
                         )
-                        
+
                         # Squeeze and store result
                         result[t] = np.squeeze(prediction)
                         print("✓")
-                    
+
                     print(f"✓ Denoising complete. Output: {result.shape}\n")
                     return result
                 else:
                     # ZYX - 3D image
                     print(f"Format: 3D (ZYX, Z={image.shape[0]})")
-                    axes = "ZYX"
                     tile_size = (tile_size_z, tile_size_y, tile_size_x)
                     tile_overlap = (tile_overlap_z, tile_overlap_y, tile_overlap_x)
-                    
+
                     prediction = careamist.predict(
                         source=image,
                         tile_size=tile_size,
@@ -312,7 +308,7 @@ def careamics_denoise(
                         batch_size=batch_size,
                         tta=use_tta,
                     )
-                    
+
                     # Squeeze output to match input shape
                     prediction = np.squeeze(prediction)
                     print(f"✓ Denoising complete. Output: {prediction.shape}\n")
@@ -322,17 +318,16 @@ def careamics_denoise(
                 # TZYX - 3D with time, iterate through time
                 print(f"Format: TZYX (3D+time, T={image.shape[0]}, Z={image.shape[1]})")
                 t_size = image.shape[0]
-                axes = "ZYX"
                 tile_size = (tile_size_z, tile_size_y, tile_size_x)
                 tile_overlap = (tile_overlap_z, tile_overlap_y, tile_overlap_x)
-                
+
                 # Initialize result array
                 result = np.zeros_like(image)
-                
+
                 # Process each timepoint
                 for t in range(t_size):
                     print(f"  Timepoint {t+1}/{t_size}...", end=" ")
-                    
+
                     prediction = careamist.predict(
                         source=image[t],
                         tile_size=tile_size,
@@ -340,11 +335,11 @@ def careamics_denoise(
                         batch_size=batch_size,
                         tta=use_tta,
                     )
-                    
+
                     # Squeeze and store result
                     result[t] = np.squeeze(prediction)
                     print("✓")
-                
+
                 print(f"✓ Denoising complete. Output: {result.shape}\n")
                 return result
 

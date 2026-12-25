@@ -11,12 +11,15 @@ If source_dir is omitted it is inferred by removing the last path component
 from resized_dir (i.e. the parent of the resized folder).
 """
 
-import sys
-import os
-import json
 import glob
+import json
+import os
+import sys
+import traceback
+
 import numpy as np
 import zarr
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 def _axes_name_indices(axes):
@@ -52,8 +55,10 @@ def patch_zarr(resized_path, source_path):
         print(f"  SKIP: source zarr not found at {source_path}")
         return
 
-    dst_attrs = json.load(open(dst_attrs_path))
-    src_attrs = json.load(open(src_attrs_path))
+    with open(dst_attrs_path) as f:
+        dst_attrs = json.load(f)
+    with open(src_attrs_path) as f:
+        src_attrs = json.load(f)
 
     src_ms  = src_attrs.get("multiscales", [{}])[0]
     dst_ms  = dst_attrs.get("multiscales", [{}])[0]
@@ -61,7 +66,7 @@ def patch_zarr(resized_path, source_path):
     dst_datasets = dst_ms.get("datasets", [])
 
     if not dst_datasets:
-        print(f"  SKIP: no datasets in resized .zattrs")
+        print("  SKIP: no datasets in resized .zattrs")
         return
 
     # ── Fix coordinate transforms ──────────────────────────────────────────────
@@ -107,7 +112,7 @@ def patch_zarr(resized_path, source_path):
 
         print(f"  Coordinate transforms updated: level-0 Y/X = {new_y_scale:.4f}")
     else:
-        print(f"  WARNING: no source scale found, skipping coord transform fix")
+        print("  WARNING: no source scale found, skipping coord transform fix")
 
     # ── Build omero window metadata ────────────────────────────────────────────
     try:
@@ -121,8 +126,8 @@ def patch_zarr(resized_path, source_path):
         Z_out = lv0_arr.shape[z_dim] if ndim >= 4 else 1
         c_dim = ax_map_dst.get("c")
 
-        t_idxs = sorted(set(int(i) for i in np.linspace(0, T_out - 1, min(5, T_out))))
-        z_idxs = sorted(set(int(i) for i in np.linspace(0, Z_out - 1, min(15, Z_out))))
+        t_idxs = sorted({int(i) for i in np.linspace(0, T_out - 1, min(5, T_out))})
+        z_idxs = sorted({int(i) for i in np.linspace(0, Z_out - 1, min(15, Z_out))})
 
         n_out_channels = lv0_arr.shape[c_dim] if (c_dim is not None and ndim == 5) else 1
 
@@ -172,13 +177,14 @@ def patch_zarr(resized_path, source_path):
         dst_attrs["omero"] = omero_out
         print(f"  Omero windows: {[(c['window']['start'], c['window']['end']) for c in omero_channels]}")
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - reported; the transforms are still written
         print(f"  WARNING: omero metadata failed: {e}")
-        import traceback; traceback.print_exc()
+        traceback.print_exc()
 
     # ── Write updated .zattrs ─────────────────────────────────────────────────
-    json.dump(dst_attrs, open(dst_attrs_path, "w"), indent=2)
-    print(f"  .zattrs written ✓")
+    with open(dst_attrs_path, "w") as f:
+        json.dump(dst_attrs, f, indent=2)
+    print("  .zattrs written ✓")
 
 
 def main():

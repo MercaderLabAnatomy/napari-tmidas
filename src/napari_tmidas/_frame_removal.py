@@ -13,7 +13,8 @@ Users can:
 """
 
 import os
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -49,6 +50,7 @@ except ImportError:
     _HAS_NAPARI = False
 
 try:
+    from qtpy.QtCore import Qt
     from qtpy.QtWidgets import (
         QCheckBox,
         QFileDialog,
@@ -60,7 +62,6 @@ try:
         QVBoxLayout,
         QWidget,
     )
-    from qtpy.QtCore import Qt
 
     _HAS_QTPY = True
 except ImportError:
@@ -111,15 +112,15 @@ def save_cleaned_image(filepath: str, data, is_tzyx: bool) -> None:
 
 def _record_frame_removal(
     *,
-    source: Optional[str],
+    source: str | None,
     output: str,
-    frames: List[int],
+    frames: list[int],
     is_tzyx: bool,
     original_shape,
     result_shape=None,
-    error: Optional[str] = None,
-    input_folder: Optional[str] = None,
-    extra: Optional[Dict[str, Any]] = None,
+    error: str | None = None,
+    input_folder: str | None = None,
+    extra: dict[str, Any] | None = None,
 ):
     """
     Write one saved frame removal to the workflow log as a finished (or
@@ -163,19 +164,19 @@ def _record_frame_removal(
                 errors=[{"file": source or output, "error": error}],
             )
         return run_id, log.path
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - logging must never break a run
         print(f"Workflow log: could not record frame removal: {exc}")
         return None, None
 
 
 def replay_frame_removal_run(
-    run: Dict[str, Any],
+    run: dict[str, Any],
     *,
-    input_folder: Optional[str] = None,
-    output_folder: Optional[str] = None,
+    input_folder: str | None = None,
+    output_folder: str | None = None,
     dry_run: bool = False,
     on_progress: Callable[[str], None] = print,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Repeat a recorded save: remove the same frames from the same source
     file and write the result under the recorded output name. An output
@@ -226,8 +227,8 @@ def replay_frame_removal_run(
             f"frames from shape {tuple(expected)}"
         )
     is_tzyx = extra.get("axes", "TZYX" if data.ndim == 4 else "TYX") == "TZYX"
-    results: List[Dict[str, Any]] = []
-    errors: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
     cleaned = None
     try:
         cleaned = remove_frames(data, frames, axis)
@@ -268,14 +269,14 @@ class FrameRemovalWidget(QWidget):
     def __init__(self, viewer: "napari.Viewer"):
         super().__init__()
         self.viewer = viewer
-        self.image_layer: Optional[Image] = None
-        self.original_data: Optional[np.ndarray] = None
-        self.frames_to_remove: List[int] = []
+        self.image_layer: Image | None = None
+        self.original_data: np.ndarray | None = None
+        self.frames_to_remove: list[int] = []
         self.current_frame: int = 0
         self.is_tzyx: bool = False
 
         self._init_ui()
-        
+
         # Connect to viewer events for automatic layer list updates
         self.viewer.layers.events.inserted.connect(self._on_layers_changed)
         self.viewer.layers.events.removed.connect(self._on_layers_changed)
@@ -391,7 +392,7 @@ class FrameRemovalWidget(QWidget):
         """Handle layer list changes (added/removed)."""
         # Reset choices to update the dropdown
         self.layer_selector.reset_choices()
-        
+
         # Auto-select the most recently added image layer if none selected
         if self.image_layer is None:
             image_layers = self._get_image_layers()
@@ -399,7 +400,8 @@ class FrameRemovalWidget(QWidget):
                 # Select the last added image layer
                 self.layer_selector.value = image_layers[-1]
 
-    def _on_layer_selected(self, layer: Optional[Image]):
+    # Quoted: Image is None when napari is not installed, and None | None fails.
+    def _on_layer_selected(self, layer: "Image | None"):
         """Handle layer selection."""
         if layer is None:
             self._reset_state()
@@ -596,7 +598,7 @@ class FrameRemovalWidget(QWidget):
         if reply == QMessageBox.Yes:
             self.frames_to_remove = []
             self._update_display()
-            
+
             # Remove any preview layers
             original_name = self.image_layer.name
             preview_name = f"{original_name}_cleaned_preview"
@@ -605,14 +607,14 @@ class FrameRemovalWidget(QWidget):
             ]
             for layer in existing_preview:
                 self.viewer.layers.remove(layer)
-            
+
             self.viewer.status = "All marked frames cleared"
 
     def _remove_preview_layers(self):
         """Remove all preview layers from the viewer."""
         # Remove any layers with "_cleaned_preview" in the name
         preview_layers = [
-            layer for layer in self.viewer.layers 
+            layer for layer in self.viewer.layers
             if "_cleaned_preview" in layer.name
         ]
         for layer in preview_layers:
@@ -724,7 +726,7 @@ class FrameRemovalWidget(QWidget):
 def frame_removal_tool(viewer: "napari.Viewer"):
     """
     MagicGUI widget for starting frame removal.
-    
+
     Parameters
     ----------
     viewer : napari.Viewer
@@ -732,7 +734,7 @@ def frame_removal_tool(viewer: "napari.Viewer"):
     """
     # Create the widget
     widget = FrameRemovalWidget(viewer)
-    
+
     # Add it as a dock widget
     viewer.window.add_dock_widget(widget, name="Frame Removal", area="right")
 
@@ -740,7 +742,7 @@ def frame_removal_tool(viewer: "napari.Viewer"):
 def frame_removal_widget():
     """
     Provide the frame removal widget to Napari.
-    
+
     Returns
     -------
     magicgui widget
