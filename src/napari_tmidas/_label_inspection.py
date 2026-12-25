@@ -98,7 +98,7 @@ def _load_image(path: str):
         results = tiff_reader_function(path)
         if results:
             return results[0][0]  # (data, kwargs, layer_type) → data
-    except Exception:
+    except Exception:  # noqa: BLE001 - falls back to the skimage reader
         pass
 
     # Final fallback: eager skimage read
@@ -1052,7 +1052,7 @@ def _load_label(path: str):
             except ImportError:
                 pass
             return arr
-    except Exception:
+    except Exception:  # noqa: BLE001 - falls back to the skimage reader
         pass
     if imread is None:
         raise ImportError("scikit-image is required to read label images.")
@@ -1164,7 +1164,7 @@ def _wrapper_edit_summary(wrapper: "_DaskFancyIndexWrapper") -> dict:
         if wrapper._lut:
             summary["ids_remapped_all_slices"] = len(wrapper._lut)
         return summary
-    except Exception:  # bookkeeping only, never block a save
+    except Exception:  # noqa: BLE001 - bookkeeping only, never block a save
         return {}
 
 
@@ -1198,12 +1198,12 @@ def _label_dtype_is_integer(path: str) -> bool:
         with tifffile.TiffFile(path) as tf:
             dtype = tf.series[0].dtype
         return np.issubdtype(dtype, np.integer)
-    except Exception:
+    except Exception:  # noqa: BLE001 - falls back to reading the image
         # Fallback: load a tiny sample
         if imread is not None:
             try:
                 return np.issubdtype(imread(path).dtype, np.integer)
-            except Exception:
+            except Exception:  # noqa: BLE001 - unreadable files are not label images
                 pass
     return False
 
@@ -1390,12 +1390,7 @@ class LabelInspector:
                     # Add valid pair
                     self.image_label_pairs.append((image_path, label_path))
 
-                except (
-                    FileNotFoundError,
-                    OSError,
-                    ValueError,
-                    Exception,
-                ) as e:
+                except Exception as e:  # noqa: BLE001 - reported in the list of skipped files
                     skipped_files.append((label_file, str(e)))
             else:
                 skipped_files.append((label_file, "no matching image found"))
@@ -1475,7 +1470,7 @@ class LabelInspector:
                         _n_ch, channel_axis = _detect_channels_from_shape(
                             image.shape
                         )
-            except Exception:
+            except Exception:  # noqa: BLE001 - channel detection is optional
                 channel_axis = None
         # Guard: a stale/out-of-range index would misalign the overlay.
         if channel_axis is not None and not (0 <= channel_axis < image.ndim):
@@ -1623,7 +1618,7 @@ class LabelInspector:
                     **edits,
                 },
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
             print(f"Workflow log: could not record label save: {exc}")
 
     def _find_labels_layer(self):
@@ -1907,7 +1902,7 @@ class LabelInspector:
                 ),
                 world=False,
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 - None means the click could not be resolved
             return None
         if start is None or end is None:
             return None
@@ -1999,7 +1994,7 @@ class LabelInspector:
                 plane = int(
                     round(float(layer.world_to_data(event.position)[0]))
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - None means the click could not be resolved
                 return None
         if plane is None:
             return None
@@ -2017,10 +2012,7 @@ class LabelInspector:
         unsaved edits are measured too.  Raw slices are nearest-neighbor
         resampled onto the label grid when resolutions differ.
         """
-        if labels_data.ndim < 3:
-            outer = [None]
-        else:
-            outer = range(labels_data.shape[0])
+        outer = [None] if labels_data.ndim < 3 else range(labels_data.shape[0])
         for t in outer:
             if t is None:
                 lbl_t, raw_t = labels_data, raw
@@ -2054,7 +2046,7 @@ class LabelInspector:
         image_path, _ = self.image_label_pairs[self.current_index]
         try:
             raw = _load_image(image_path)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - shown to the user in the viewer status
             self.viewer.status = f"Could not load raw image: {exc}"
             return None
 
@@ -2123,7 +2115,7 @@ class LabelInspector:
         image_path, _ = self.image_label_pairs[self.current_index]
         try:
             raw = _load_image(image_path)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - shown to the user in the viewer status
             self.viewer.status = f"Could not load raw image: {exc}"
             return None
 
@@ -2696,7 +2688,7 @@ class LabelInspector:
                 full = np.asarray(
                     layer.world_to_data(event.position), dtype=float
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - None means the click could not be resolved
                 return None
             if full.shape[0] != shape.shape[0]:
                 return None
@@ -3923,7 +3915,7 @@ class LabelInspector:
         shape = np.asarray(getattr(data, "shape", ()), dtype=np.intp)
         try:
             full = np.asarray(layer.world_to_data(event.position), dtype=float)
-        except Exception:
+        except Exception:  # noqa: BLE001 - handled below as an unresolved click
             full = np.empty(0)
         if full.shape[0] != shape.shape[0]:
             self.viewer.status = "Add: could not resolve the clicked voxel."
@@ -3945,7 +3937,7 @@ class LabelInspector:
         view = layer.data
         try:
             full = np.asarray(layer.world_to_data(event.position), dtype=float)
-        except Exception:
+        except Exception:  # noqa: BLE001 - handled below as an unresolved click
             full = np.empty(0)
         if full.shape[0] != 3:
             self.viewer.status = "Add: could not resolve the clicked voxel."
@@ -3983,7 +3975,7 @@ class LabelInspector:
             return
         try:
             t = int(round(float(layer.world_to_data(event.position)[0])))
-        except Exception:
+        except Exception:  # noqa: BLE001 - shown to the user in the viewer status
             self.viewer.status = "Add: could not resolve the clicked frame."
             return
         t = min(max(t, 0), data.shape[0] - 1)
@@ -4104,7 +4096,7 @@ class LabelInspector:
         # coordinates (and the click tools) are unaffected.
         try:
             lscale = [float(s) for s in labels_layer.scale]
-        except Exception:
+        except Exception:  # noqa: BLE001 - unusable layer scale, fall back to 1
             lscale = [1.0] * data.ndim
         if data.ndim == 4:
             axis0 = lscale[1] if self.track_view_mode == "stack" else 1.0
@@ -4219,7 +4211,7 @@ class LabelInspector:
             )
             layer._partial_labels_refresh()
             return True
-        except Exception:
+        except Exception:  # noqa: BLE001 - False makes the caller do a full refresh
             return False
 
     def _proceed(self, save: bool):

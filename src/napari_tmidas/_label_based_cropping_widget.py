@@ -9,6 +9,7 @@ It supports:
 - Batch and single-image processing
 """
 
+import contextlib
 import os
 from typing import TYPE_CHECKING
 
@@ -154,25 +155,21 @@ class LabelBasedCroppingWorker(QThread if _HAS_QTPY else object):
             # Return result via signal
             self._emit_finished(True, "Cropping completed successfully!", cropped)
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - reported through the finished signal
             error_msg = f"Error during cropping: {str(e)}"
             self._emit_finished(False, error_msg, None)
 
     def _emit_progress(self, msg: str):
         """Safely emit progress signal"""
         if _HAS_QTPY:
-            try:
+            with contextlib.suppress(Exception):
                 self.progress.emit(msg)
-            except Exception:
-                pass
 
     def _emit_finished(self, success: bool, msg: str, cropped_data):
         """Safely emit finished signal"""
         if _HAS_QTPY:
-            try:
+            with contextlib.suppress(Exception):
                 self.finished.emit(success, msg, cropped_data)
-            except Exception:
-                pass
 
 
 class LabelBasedCroppingWidget(QWidget if _HAS_QTPY else object):
@@ -375,7 +372,7 @@ class LabelBasedCroppingWidget(QWidget if _HAS_QTPY else object):
                 self._update_info("ℹ Image must be 3D or 4D for Z expansion")
                 self._expand_z_checkbox.setChecked(False)
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - shown to the user in the widget
             self._update_info(f"❌ Error expanding labels: {str(e)}")
             self._expand_z_checkbox.setChecked(False)
 
@@ -461,7 +458,7 @@ class LabelBasedCroppingWidget(QWidget if _HAS_QTPY else object):
                 self._update_info("⚠ Unexpected label dimensionality")
                 self._expand_time_checkbox.setChecked(False)
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - shown to the user in the widget
             self._update_info(f"❌ Error expanding labels: {str(e)}")
             self._expand_time_checkbox.setChecked(False)
 
@@ -575,7 +572,7 @@ class LabelBasedCroppingWidget(QWidget if _HAS_QTPY else object):
                     "output_layer": self._crop_name,
                 },
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
             print(f"Workflow log: could not record crop: {exc}")
 
     def _record_crop_finished(self, success: bool, message: str, cropped_data):
@@ -601,7 +598,7 @@ class LabelBasedCroppingWidget(QWidget if _HAS_QTPY else object):
                     status="failed",
                     errors=[{"file": source, "error": message}],
                 )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
             print(f"Workflow log: could not record crop: {exc}")
 
 

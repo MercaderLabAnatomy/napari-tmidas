@@ -2056,7 +2056,7 @@ class _ConversionOutcomes:
             if message.startswith("SKIPPED:"):
                 error["skipped"] = True
             self.errors.append(error)
-        except Exception as exc:  # the log must never break a conversion
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
             print(f"Workflow log: could not record a conversion result: {exc}")
 
 
@@ -2088,7 +2088,7 @@ def _record_conversion_started(
             },
         )
         return log, run_id, outcomes
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - logging must never break a run
         print(f"Workflow log: could not record the conversion run: {exc}")
         return None, None, outcomes
 
@@ -2716,7 +2716,7 @@ class ConversionWorker(QThread):
         scale_transform = {"type": "scale", "scale": scales}
 
         # Keep one concise, user-useful spatial metadata line in normal mode.
-        axis_to_scale = {axis: scale for axis, scale in zip(axes, scales, strict=False)}
+        axis_to_scale = dict(zip(axes, scales, strict=False))
         if "x" in axis_to_scale or "y" in axis_to_scale or "z" in axis_to_scale:
             x_um = axis_to_scale.get("x", 1.0)
             y_um = axis_to_scale.get("y", 1.0)
@@ -2833,7 +2833,7 @@ class ConversionWorker(QThread):
                 except (json.JSONDecodeError, OSError, KeyError) as e:
                     _debug_print(f"Warning: Could not update zarr.json metadata: {e}")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - post-processing only, the conversion already succeeded
             _debug_print(f"Warning: Pyramid naming fix failed: {e}")
             # Don't raise - this is post-processing, conversion is already successful
 

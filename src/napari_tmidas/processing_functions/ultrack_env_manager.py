@@ -179,7 +179,7 @@ def _ensure_scikit_image_fix(env_name: str = "ultrack", log_func=None) -> bool:
         )
         return True
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - reported; False means it failed
         log(f"Error managing scikit-image: {e}")
         return False
 
@@ -236,14 +236,12 @@ def _patch_ultrack_xp(env_name: str = "ultrack", log_func=None) -> bool:
             content = f.read()
 
         # Check if already patched
-        if "xp = np" in content and "cupy found but cuda is not available" in content:
-            # Check the exact context to see if it's already fixed
-            if """    if not cp.cuda.is_available():
+        if """    if not cp.cuda.is_available():
         cp = None
         xp = np
         LOG.info("cupy found but cuda is not available.")""" in content:
-                log("ultrack already patched")
-                return True
+            log("ultrack already patched")
+            return True
 
         # Apply the patch
         old_code = """    if not cp.cuda.is_available():
@@ -270,7 +268,7 @@ def _patch_ultrack_xp(env_name: str = "ultrack", log_func=None) -> bool:
         log("Patched ultrack/utils/cuda.py to fix xp import bug")
         return True
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - reported; False means it failed
         log(f"Error patching ultrack: {e}")
         return False
 
@@ -360,7 +358,7 @@ def _patch_ultrack_readonly_arrays(env_name: str, log_func=None) -> bool:
         log("Patched ultrack solver to handle read-only arrays")
         return True
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - reported; False means it failed
         log(f"Error patching ultrack solver: {e}")
         return False
 
@@ -476,11 +474,11 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
                 log("  Testing PyTorch GPU compatibility...")
                 test_result = subprocess.run(
                     [get_env_python(env_name), "-c",
-                     "import torch; import warnings; warnings.filterwarnings('error'); "
+                     ("import torch; import warnings; warnings.filterwarnings('error'); "
                      "d = 'cuda' if torch.cuda.is_available() else 'cpu'; "
                      "t = torch.ones((10, 10), device=d); "
                      "r = t.sum(); "
-                     "print(f'SUCCESS:{torch.cuda.get_device_name(0) if d==\"cuda\" else \"CPU\"}:{torch.cuda.get_device_properties(0).major}{torch.cuda.get_device_properties(0).minor if d==\"cuda\" else \"\"}')"],
+                     "print(f'SUCCESS:{torch.cuda.get_device_name(0) if d==\"cuda\" else \"CPU\"}:{torch.cuda.get_device_properties(0).major}{torch.cuda.get_device_properties(0).minor if d==\"cuda\" else \"\"}')")],
                     capture_output=True,
                     text=True,
                     timeout=30
@@ -643,7 +641,7 @@ def create_ultrack_env(env_name: str = "ultrack", progress_callback=None) -> boo
             log("  GPU packages installed and ready for future ultrack updates")
         return True
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - reported; False means it failed
         log(f"Error creating environment: {e}")
         return False
 
@@ -719,7 +717,7 @@ except Exception as e:
                 "error": error_msg,
             }
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - returned as the status
         return {
             "available": False,
             "error": str(e),
@@ -749,7 +747,7 @@ def is_package_installed(package_name: str, env_name: str = "ultrack") -> bool:
             timeout=10
         )
         return result.returncode == 0
-    except Exception:
+    except Exception:  # noqa: BLE001 - a failed probe means not available
         return False
 
 
@@ -812,7 +810,7 @@ def setup_gurobi_license(license_key: str, env_name: str = "ultrack") -> bool:
             print(f"Failed to activate license: {result.stderr}")
             return False
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - reported; False means it failed
         print(f"Error setting up Gurobi: {e}")
         return False
 
@@ -929,7 +927,7 @@ def run_ultrack_in_env(
             if Path(script_path).exists():
                 Path(script_path).unlink()
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - returned as a failed run
         log(f"✗ Error running ultrack: {e}")
         return {
             "success": False,

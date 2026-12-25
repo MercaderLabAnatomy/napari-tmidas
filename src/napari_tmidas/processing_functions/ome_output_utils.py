@@ -91,7 +91,7 @@ def _read_root_attrs(source_path: str) -> dict:
                 loaded = json.load(f)
             if isinstance(loaded, dict):
                 attrs.update(loaded)
-        except Exception:
+        except (OSError, ValueError):
             pass
 
     zarr_json_path = os.path.join(source_path, "zarr.json")
@@ -102,7 +102,7 @@ def _read_root_attrs(source_path: str) -> dict:
             zarr_attrs = loaded.get("attributes", {}) if isinstance(loaded, dict) else {}
             if isinstance(zarr_attrs, dict):
                 attrs.update(zarr_attrs)
-        except Exception:
+        except (OSError, ValueError):
             pass
     return attrs
 
@@ -178,7 +178,7 @@ def _extract_tiff_physical_scale(source_path: str, axes: str) -> dict:
             if not getattr(tf, "is_ome", False) or not tf.ome_metadata:
                 return {}
             pixels = _first_ome_pixels(tf.ome_metadata)
-    except Exception:
+    except Exception:  # noqa: BLE001 - no usable OME metadata
         return {}
     if not isinstance(pixels, dict):
         return {}
@@ -534,10 +534,8 @@ def write_labels_with_source_metadata(
         # rewrite below reads this omero key back off disk along with
         # everything else and keeps it.
         if "omero" in attrs:
-            try:
+            with suppress(Exception):
                 root.attrs["omero"] = attrs["omero"]
-            except Exception:
-                pass
 
         # Align output per-level coordinate transforms to source metadata.
         # Source and output axes can differ (e.g. a channel axis dropped
@@ -627,7 +625,7 @@ def write_labels_with_source_metadata(
                     else:
                         with open(target_path, "w", encoding="utf-8") as f:
                             json.dump(out_attrs, f, indent=2)
-            except Exception:
+            except Exception:  # noqa: BLE001 - metadata only, the pixel data is already written
                 pass
 
         return output_path

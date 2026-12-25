@@ -73,7 +73,7 @@ def _ome_scale_for_series(tf, axes):
         pixels = image["Pixels"]
         if isinstance(pixels, list):
             pixels = pixels[0]
-    except Exception:
+    except Exception:  # noqa: BLE001 - None means no usable OME metadata
         return None
     if not isinstance(pixels, dict):
         return None
@@ -101,7 +101,7 @@ def detect_channel_axis_from_tiff_path(path):
     try:
         tf = _get_cached_tiff(path)
         axes = tf.series[0].axes
-    except Exception:
+    except Exception:  # noqa: BLE001 - None means no known channel axis
         return None
     return axes.index("C") if "C" in axes else None
 

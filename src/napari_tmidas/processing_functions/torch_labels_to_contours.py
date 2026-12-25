@@ -62,17 +62,12 @@ def _find_boundaries_torch(labels: torch.Tensor, mode: str = "outer") -> torch.T
     elif labels.dtype not in [torch.int32, torch.int64]:
         labels = labels.long()
 
-    # Create a binary mask of foreground
-    foreground = labels > 0
-
     # Detect boundaries by erosion
     # A pixel is a boundary if it's foreground and has a neighbor that's different
 
     # Create structuring element for erosion (3x3 for 2D, 3x3x3 for 3D)
     if labels.ndim == 2:
-        # 2D case
-        kernel_size = 3
-        # Pad the input
+        # 2D case: pad the input
         padded = F.pad(labels.unsqueeze(0).unsqueeze(0).float(),
                       (1, 1, 1, 1), mode='constant', value=0)
 
@@ -119,13 +114,13 @@ def _find_boundaries_torch(labels: torch.Tensor, mode: str = "outer") -> torch.T
     return boundary
 
 
-def _gaussian_filter_torch(input: torch.Tensor, sigma: float) -> torch.Tensor:
+def _gaussian_filter_torch(image: torch.Tensor, sigma: float) -> torch.Tensor:
     """
     PyTorch implementation of Gaussian filtering.
 
     Parameters:
     -----------
-    input : torch.Tensor
+    image : torch.Tensor
         Input array (2D or 3D)
     sigma : float
         Standard deviation of Gaussian kernel
@@ -136,9 +131,9 @@ def _gaussian_filter_torch(input: torch.Tensor, sigma: float) -> torch.Tensor:
         Filtered array
     """
     if sigma <= 0:
-        return input
+        return image
 
-    if input.ndim not in (2, 3):
+    if image.ndim not in (2, 3):
         # Matches _find_boundaries_torch's own ndim guard: this function
         # only implements the 2D and 3D convolution paths below, so any
         # other rank must be rejected rather than silently passed through
@@ -152,15 +147,15 @@ def _gaussian_filter_torch(input: torch.Tensor, sigma: float) -> torch.Tensor:
     kernel_size = max(3, kernel_size)
 
     # Create 1D Gaussian kernel
-    x = torch.arange(kernel_size, dtype=input.dtype, device=input.device)
+    x = torch.arange(kernel_size, dtype=image.dtype, device=image.device)
     x = x - kernel_size // 2
     gauss_1d = torch.exp(-x**2 / (2 * sigma**2))
     gauss_1d = gauss_1d / gauss_1d.sum()
 
     # Apply separable convolution
-    result = input
+    result = image
 
-    if input.ndim == 2:
+    if image.ndim == 2:
         # 2D case: apply along each dimension
         # Add batch and channel dims
         result = result.unsqueeze(0).unsqueeze(0)
@@ -178,7 +173,7 @@ def _gaussian_filter_torch(input: torch.Tensor, sigma: float) -> torch.Tensor:
         # Remove batch and channel dims
         result = result.squeeze(0).squeeze(0)
 
-    elif input.ndim == 3:
+    elif image.ndim == 3:
         # 3D case: apply along each dimension
         result = result.unsqueeze(0).unsqueeze(0)
 

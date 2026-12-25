@@ -2616,7 +2616,7 @@ class BatchCropAnything:
             if self.label_layer is not None:
                 self.viewer.layers.selection.active = self.label_layer
 
-        except (Exception, ValueError) as e:
+        except Exception as e:  # noqa: BLE001 - shown to the user in the viewer status
             self.viewer.status = f"Error generating preview: {str(e)}"
 
     def crop_with_selected_labels(self):
@@ -2675,7 +2675,7 @@ class BatchCropAnything:
 
             return True
 
-        except (Exception, ValueError) as e:
+        except Exception as e:  # noqa: BLE001 - shown to the user in the viewer status
             self.viewer.status = f"Error cropping image: {str(e)}"
             return False
 
@@ -2696,7 +2696,7 @@ class BatchCropAnything:
                 output=output_path,
                 extra=extra,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
             print(f"Workflow log: could not record crop: {exc}")
 
     def reset_sam2_state(self):

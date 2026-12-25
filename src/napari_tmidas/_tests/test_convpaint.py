@@ -384,7 +384,7 @@ class TestConvpaintBatching:
             'napari_tmidas.processing_functions.convpaint_prediction.run_convpaint_in_env',
             side_effect=mock_segment
         ):
-            result = _process_zyx_in_batches(
+            _process_zyx_in_batches(
                 image,
                 model_path="dummy.pkl",
                 image_downsample=2,

@@ -29,7 +29,7 @@ def _ensure_qt_core_app():
 
         if QCoreApplication.instance() is None:
             return QCoreApplication(sys.argv[:1])
-    except Exception:
+    except Exception:  # noqa: BLE001 - Qt is optional on the command line
         pass
     return None
 
@@ -98,7 +98,7 @@ def _cmd_replay(args) -> int:
                 output_folder=args.output_folder,
                 dry_run=args.dry_run,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - reported; continue with the next run
             print(f"Replay of {run.get('run_id')} failed: {exc}", file=sys.stderr)
             failed += 1
             continue

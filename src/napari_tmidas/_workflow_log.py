@@ -163,7 +163,7 @@ def _package_versions() -> dict[str, str | None]:
     for name in _PACKAGES:
         try:
             versions[name] = metadata.version(name)
-        except Exception:
+        except Exception:  # noqa: BLE001 - logging must never break a run
             versions[name] = None
     return versions
 
@@ -176,12 +176,12 @@ def _plugin_version() -> dict[str, str | None]:
             "napari_tmidas": _version.__version__,
             "commit": getattr(_version, "__commit_id__", None),
         }
-    except Exception:
+    except Exception:  # noqa: BLE001 - logging must never break a run
         try:
             from importlib import metadata
 
             return {"napari_tmidas": metadata.version("napari-tmidas"), "commit": None}
-        except Exception:
+        except Exception:  # noqa: BLE001 - logging must never break a run
             return {"napari_tmidas": None, "commit": None}
 
 
@@ -219,7 +219,7 @@ def _dedicated_env(function) -> dict[str, str | None] | None:
             "name": env_name,
             "python": _read_env_python_version(env_dir_for(env_name)),
         }
-    except Exception:
+    except Exception:  # noqa: BLE001 - logging must never break a run
         return None
 
 
@@ -317,8 +317,8 @@ def _markdown_value(value) -> str:
 def render_markdown(path: str) -> str:
     """Rewrite ``tmidas_workflow.md`` next to ``path``; return its path."""
     lines = ["# napari-tmidas workflow log", "",
-             f"Rendered from `{os.path.basename(path)}`. Do not edit; "
-             "it is rewritten after every run.", ""]
+             (f"Rendered from `{os.path.basename(path)}`. Do not edit; "
+             "it is rewritten after every run."), ""]
     for n, run in enumerate(merge_runs(read_records(path)), 1):
         when = run.get("time", "?")
         if run.get("record") == "event":
@@ -421,7 +421,7 @@ class WorkflowLog:
             if is_disabled() or not self.input_folder:
                 return
             self.path = resolve_log_path(self.input_folder, output_folder)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
             print(f"Workflow log disabled for this run: {exc}")
 
     @property
@@ -432,7 +432,7 @@ class WorkflowLog:
         try:
             write_record(self.path, record)
             return True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
             print(f"Workflow log: could not write to {self.path}: {exc}")
             return False
 
@@ -492,7 +492,7 @@ class WorkflowLog:
                 return None
             self._t0[run_id] = time.monotonic()
             return run_id
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
             print(f"Workflow log: could not record run start: {exc}")
             return None
 
@@ -527,7 +527,7 @@ class WorkflowLog:
             }
             if self._write(record):
                 render_markdown(self.path)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
             print(f"Workflow log: could not record run end: {exc}")
 
     def event(
@@ -557,5 +557,5 @@ class WorkflowLog:
                 record["extra"] = dict(extra)
             if self._write(record):
                 render_markdown(self.path)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
             print(f"Workflow log: could not record event: {exc}")

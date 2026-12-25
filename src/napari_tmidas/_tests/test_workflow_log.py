@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -320,7 +321,7 @@ class TestMarkdown:
                          errors=[{"file": str(ws / "x.tif"), "error": "bad"}])
         log.run_started(widget="batch_processing", function="Beta")
         md = wl.render_markdown(str(ws / wl.LOG_NAME))
-        text = open(md, encoding="utf-8").read()
+        text = Path(md).read_text(encoding="utf-8")
         assert "## 1. Alpha" in text and "## 2. Beta" in text
         assert "**finished**" in text and "**started**" in text
         assert "a\\|b" in text

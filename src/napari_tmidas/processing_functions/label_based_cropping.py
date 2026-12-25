@@ -116,10 +116,9 @@ def _load_image(filepath: str) -> tuple:
             # Try to infer axes from metadata
             if hasattr(tif, "imagej_metadata") and tif.imagej_metadata:
                 metadata = tif.imagej_metadata
-                if "frames" in metadata:
-                    # Has time dimension
-                    if image.ndim >= 3:
-                        axes = "TYX" if image.ndim == 3 else "TZYX"
+                # Has time dimension
+                if "frames" in metadata and image.ndim >= 3:
+                    axes = "TYX" if image.ndim == 3 else "TZYX"
 
         return image, axes
 
@@ -530,7 +529,7 @@ def batch_label_based_cropping(
                         tifffile.imwrite(str(output_file), cropped)
                     else:
                         np.save(str(output_file).replace(image_path.suffix, ".npy"), cropped)
-                except Exception:
+                except Exception:  # noqa: BLE001 - falls back to saving as .npy
                     np.save(str(output_file).replace(image_path.suffix, ".npy"), cropped)
 
             if verbose:
@@ -538,7 +537,7 @@ def batch_label_based_cropping(
 
             return ("successful", str(image_path), str(output_file))
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - returned as a failed file, continue the batch
             error_msg = f"{str(e)}"
             if verbose:
                 print(f"Failed {image_path.name}: {error_msg}")
@@ -564,7 +563,7 @@ def batch_label_based_cropping(
                     results["failed"].append(f"{file_path}: {result}")
                 else:  # skipped
                     results["skipped"].append(file_path)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - returned as a failed file, continue the batch
                 results["failed"].append(f"Worker error: {str(e)}")
                 if verbose:
                     print(f"Worker error: {e}")

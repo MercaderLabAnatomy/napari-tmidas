@@ -233,7 +233,7 @@ def careamics_denoise(
             try:
                 careamist = CAREamist(checkpoint_path)
                 print("✓ Model loaded successfully\n")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - reported with troubleshooting hints
                 print(f"✗ Error loading model: {e}")
                 print("\nTroubleshooting:")
                 print("- Ensure checkpoint file exists and is not corrupted")
@@ -248,7 +248,6 @@ def careamics_denoise(
             if ndim == 2:
                 # YX format - 2D image
                 print("Format: 2D (YX)")
-                axes = "YX"
                 tile_size = (tile_size_y, tile_size_x)
                 tile_overlap = (tile_overlap_y, tile_overlap_x)
 
@@ -272,7 +271,6 @@ def careamics_denoise(
                     # Likely TYX - iterate through time
                     print(f"Format: TYX (2D+time, T={image.shape[0]})")
                     t_size = image.shape[0]
-                    axes = "YX"
                     tile_size = (tile_size_y, tile_size_x)
                     tile_overlap = (tile_overlap_y, tile_overlap_x)
 
@@ -300,7 +298,6 @@ def careamics_denoise(
                 else:
                     # ZYX - 3D image
                     print(f"Format: 3D (ZYX, Z={image.shape[0]})")
-                    axes = "ZYX"
                     tile_size = (tile_size_z, tile_size_y, tile_size_x)
                     tile_overlap = (tile_overlap_z, tile_overlap_y, tile_overlap_x)
 
@@ -321,7 +318,6 @@ def careamics_denoise(
                 # TZYX - 3D with time, iterate through time
                 print(f"Format: TZYX (3D+time, T={image.shape[0]}, Z={image.shape[1]})")
                 t_size = image.shape[0]
-                axes = "ZYX"
                 tile_size = (tile_size_z, tile_size_y, tile_size_x)
                 tile_overlap = (tile_overlap_z, tile_overlap_y, tile_overlap_x)
 

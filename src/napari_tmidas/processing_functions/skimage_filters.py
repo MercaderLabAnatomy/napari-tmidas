@@ -1681,7 +1681,7 @@ if SKIMAGE_AVAILABLE:
                             f"Updated coordinate transforms: "
                             f"level 0 Y/X scale = {new_y_scale:.4f}"
                         )
-                except Exception as _e:
+                except Exception as _e:  # noqa: BLE001 - reported; metadata only
                     print(f"Warning: coord transform update failed: {_e}")
 
                 # ── Copy / build omero metadata for channel contrast ─────
@@ -1697,25 +1697,20 @@ if SKIMAGE_AVAILABLE:
                         os.path.join(out_path, lv0_path), mode="r"
                     )
                     out_ndim = lv0_arr.ndim  # 4 or 5
-                    n_channels = (
-                        lv0_arr.shape[ch_axis if ch_axis is not None else 1]
-                        if out_ndim == 5
-                        else 1
-                    )
                     # Sparse T and Z indices for sampling
                     T_out = lv0_arr.shape[0]
                     Z_out = lv0_arr.shape[-3] if out_ndim == 5 else 1
                     t_idxs = sorted(
-                        set(
+                        {
                             int(i)
                             for i in np.linspace(0, T_out - 1, min(5, T_out))
-                        )
+                        }
                     )
                     z_idxs = sorted(
-                        set(
+                        {
                             int(i)
                             for i in np.linspace(0, Z_out - 1, min(15, Z_out))
-                        )
+                        }
                     )
 
                     omero_channels = []
@@ -1812,7 +1807,7 @@ if SKIMAGE_AVAILABLE:
                         f"Wrote omero window metadata for "
                         f"{n_out_channels} channel(s)"
                     )
-                except Exception as _oe:
+                except Exception as _oe:  # noqa: BLE001 - reported; metadata only
                     print(
                         f"Warning: omero metadata generation failed: {_oe}"
                     )
@@ -1828,7 +1823,7 @@ if SKIMAGE_AVAILABLE:
                         else:
                             out_attrs_cur["omero"] = omero_metadata
                     save_root_attrs(out_path, out_attrs_cur)
-                except Exception as _me:
+                except Exception as _me:  # noqa: BLE001 - reported; metadata only
                     print(f"Warning: metadata write failed: {_me}")
 
                 print(f"✅ OME-Zarr written: {out_path}")
@@ -1836,7 +1831,7 @@ if SKIMAGE_AVAILABLE:
                 # "already saved" and skips the normal write step.
                 return out_path
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - reported; falls back to the skimage path
                 print(
                     f"OME-Zarr native resize failed ({e}), "
                     "falling back to skimage path"

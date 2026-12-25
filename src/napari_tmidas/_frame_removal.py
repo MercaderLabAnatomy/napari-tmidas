@@ -164,7 +164,7 @@ def _record_frame_removal(
                 errors=[{"file": source or output, "error": error}],
             )
         return run_id, log.path
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - logging must never break a run
         print(f"Workflow log: could not record frame removal: {exc}")
         return None, None
 
@@ -400,7 +400,8 @@ class FrameRemovalWidget(QWidget):
                 # Select the last added image layer
                 self.layer_selector.value = image_layers[-1]
 
-    def _on_layer_selected(self, layer: Image | None):
+    # Quoted: Image is None when napari is not installed, and None | None fails.
+    def _on_layer_selected(self, layer: "Image | None"):
         """Handle layer selection."""
         if layer is None:
             self._reset_state()

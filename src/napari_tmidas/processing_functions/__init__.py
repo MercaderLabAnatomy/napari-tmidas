@@ -6,7 +6,6 @@ import importlib
 import os
 import pkgutil
 import sys
-from typing import Dict, List
 
 # Keep the registry global
 from napari_tmidas._registry import BatchProcessingRegistry

@@ -431,13 +431,13 @@ def cellpose_segmentation(
         try:
             if os.path.abspath(current) == os.path.abspath(saved):
                 return True
-        except Exception:
+        except (OSError, TypeError, ValueError):
             pass
 
         try:
             if os.path.realpath(current) == os.path.realpath(saved):
                 return True
-        except Exception:
+        except (OSError, TypeError, ValueError):
             pass
 
         return _source_signature_id(current) == _source_signature_id(saved)
@@ -452,7 +452,7 @@ def cellpose_segmentation(
         try:
             existing_signature = json.loads(existing_signature_json)
             current_signature = json.loads(current_signature_json)
-        except Exception:
+        except (TypeError, ValueError):
             return False
 
         if not isinstance(existing_signature, dict) or not isinstance(
@@ -555,7 +555,7 @@ def cellpose_segmentation(
                     if actual_shape != expected_shape:
                         return False
                 return actual_dtype == np.dtype(np.uint32)
-            except Exception:
+            except Exception:  # noqa: BLE001 - an unreadable cache file is not reusable
                 return False
 
         if output_format == "zarr":
@@ -591,7 +591,7 @@ def cellpose_segmentation(
         if selected_timepoints:
             ordered_t = [int(v) for v in selected_timepoints if int(v) in discovered]
             if len(ordered_t) != len(selected_timepoints):
-                missing = sorted(set(int(v) for v in selected_timepoints) - set(ordered_t))
+                missing = sorted({int(v) for v in selected_timepoints} - set(ordered_t))
                 raise RuntimeError(
                     "Missing cached slabs for selected timepoints: "
                     f"{missing}"
@@ -833,7 +833,7 @@ def cellpose_segmentation(
                                 f"{auto_zarr_path}"
                             )
                             break
-                    except Exception:
+                    except Exception:  # noqa: BLE001 - an unreadable cached zarr is not reusable
                         continue
 
             if not os.path.exists(auto_zarr_path):
@@ -862,7 +862,7 @@ def cellpose_segmentation(
                 "Distributed segmentation: using auto-converted zarr source: "
                 f"{_source_filepath}"
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - reported; falls back to standard evaluation
             print(
                 "Warning: auto zarr conversion for distributed segmentation "
                 f"failed ({exc}). Falling back to standard Cellpose evaluation."
@@ -968,7 +968,7 @@ def cellpose_segmentation(
                         dtype=bool,
                     )
                     active = ndi.binary_dilation(active, structure=structure)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - reported; uses the original block activity
                     print(
                         "Warning: block-level mask expansion failed "
                         f"({exc}); using original block activity"
@@ -1007,7 +1007,7 @@ def cellpose_segmentation(
                     mask = ndi.binary_dilation(
                         mask, iterations=convpaint_mask_dilation
                     ).astype(np.uint8)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - reported; uses the undilated mask
                     print(
                         "Warning: ConvPaint mask dilation failed "
                         f"({exc}); using undilated mask"
@@ -1047,7 +1047,7 @@ def cellpose_segmentation(
                                     f"median_size={median_size:.1f})"
                                 )
                             mask = filtered.astype(np.uint8)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - reported; uses the unfiltered mask
                     print(
                         "Warning: ConvPaint small-object filtering failed "
                         f"({exc}); using unfiltered mask"
@@ -1488,7 +1488,7 @@ def cellpose_segmentation(
                                 "Ignoring cached run settings due to source/channel/model mismatch: "
                                 f"{latest_settings}"
                             )
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - reported; cached settings are optional
                         print(
                             "Warning: failed to load cached interleaved settings "
                             f"from {latest_settings} ({exc})"
@@ -1653,7 +1653,7 @@ def cellpose_segmentation(
                     json.dump(settings_payload, f, indent=2, sort_keys=True)
                 os.replace(settings_tmp_path, settings_path)
                 print(f"Saved interleaved run settings to: {settings_path}")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - reported; saving the settings is optional
                 with suppress(OSError, FileNotFoundError):
                     os.unlink(settings_tmp_path)
                 print(
@@ -1676,7 +1676,7 @@ def cellpose_segmentation(
                             "starting a new checkpoint."
                         )
                         shutil.rmtree(checkpoint_path, ignore_errors=True)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - reported; the checkpoint is recreated
                     print(
                         "Warning: could not inspect existing interleaved "
                         f"checkpoint ({exc}); recreating it."
@@ -1753,7 +1753,7 @@ def cellpose_segmentation(
                                 "reusing cached ConvPaint mask"
                             )
                             loaded_mask_from_cache = True
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - reported; the mask is regenerated
                         print(
                             f"Interleaved slab {out_idx+1}/{selected_count} "
                             f"(source t={t}): "
@@ -2137,22 +2137,21 @@ def cellpose_segmentation(
             )
             return result
 
-        if use_convpaint_auto_mask:
-            if convpaint_mask is not None:
-                source_parent = os.path.dirname(os.path.abspath(_source_filepath))
-                tmp_root = os.path.join(source_parent, "tmp")
-                os.makedirs(tmp_root, exist_ok=True)
-                with NamedTemporaryFile(
-                    suffix="_convpaint_mask.tif",
-                    delete=False,
-                    dir=tmp_root,
-                ) as mask_file:
-                    generated_mask_path = mask_file.name
-                tifffile.imwrite(generated_mask_path, convpaint_mask.astype(np.uint8))
-                print(
-                    "Saved ConvPaint auto-mask for distributed processing: "
-                    f"{generated_mask_path}"
-                )
+        if use_convpaint_auto_mask and convpaint_mask is not None:
+            source_parent = os.path.dirname(os.path.abspath(_source_filepath))
+            tmp_root = os.path.join(source_parent, "tmp")
+            os.makedirs(tmp_root, exist_ok=True)
+            with NamedTemporaryFile(
+                suffix="_convpaint_mask.tif",
+                delete=False,
+                dir=tmp_root,
+            ) as mask_file:
+                generated_mask_path = mask_file.name
+            tifffile.imwrite(generated_mask_path, convpaint_mask.astype(np.uint8))
+            print(
+                "Saved ConvPaint auto-mask for distributed processing: "
+                f"{generated_mask_path}"
+            )
         if use_distributed_segmentation:
             print(
                 "Distributed segmentation requested: enabled "

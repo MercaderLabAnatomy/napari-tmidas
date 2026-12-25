@@ -247,10 +247,10 @@ class TrackAstraEnvManager(BaseEnvironmentManager):
     def _version_tuple(version_str):
         """Convert a version string to a comparable integer tuple."""
         if version_str is None:
-            return tuple()
+            return ()
         nums = re.findall(r"\d+", str(version_str))
         if not nums:
-            return tuple()
+            return ()
         return tuple(int(n) for n in nums)
 
     @classmethod
@@ -314,7 +314,7 @@ print(json.dumps(status))
             import json
 
             return json.loads(result.stdout.strip())
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - returned as the status, triggers a repair
             return {"error": str(e)}
 
     @classmethod

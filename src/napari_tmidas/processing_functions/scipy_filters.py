@@ -12,6 +12,15 @@ except ImportError:
     SCIPY_AVAILABLE = False
     print("SciPy not available, some processing functions will be disabled")
 
+from napari_tmidas._registry import BatchProcessingRegistry
+from napari_tmidas.processing_functions._chunked import (
+    _is_lazy,
+    chunked,
+    independent_leading,
+    lazy_capable,
+    plane_wise_only,
+)
+
 
 def _spatial_blocks(label_image, dimension_order, function_name):
     """
@@ -37,15 +46,6 @@ def _spatial_blocks(label_image, dimension_order, function_name):
             f"order dropdown: {function_name} scales Z, Y and X only, and "
             "guessing could scale the time or channel axis as well."
         ) from None
-
-from napari_tmidas._registry import BatchProcessingRegistry
-from napari_tmidas.processing_functions._chunked import (
-    _is_lazy,
-    chunked,
-    independent_leading,
-    lazy_capable,
-    plane_wise_only,
-)
 
 
 def _is_whole(blocks, label_image) -> bool:
@@ -339,13 +339,13 @@ if SCIPY_AVAILABLE:
         else:
             result_dtype = np.uint32
 
-        layer = dict(
-            is_half_body=is_half_body,
-            cut_axis=cut_axis,
-            max_label=max_label,
-            result_dtype=np.dtype(result_dtype),
-            dimension_order=dimension_order,
-        )
+        layer = {
+            "is_half_body": is_half_body,
+            "cut_axis": cut_axis,
+            "max_label": max_label,
+            "result_dtype": np.dtype(result_dtype),
+            "dimension_order": dimension_order,
+        }
         if lazy:
             return _subdivide_label_stack_chunked(label_image, **layer)
         return _subdivide_label_stack(label_image, **layer)
@@ -367,12 +367,12 @@ if SCIPY_AVAILABLE:
         blocks = _spatial_blocks(
             label_image, dimension_order, "Subdivide Labels into 3 Layers"
         )
-        layer = dict(
-            is_half_body=is_half_body,
-            cut_axis=cut_axis,
-            max_label=max_label,
-            result_dtype=result_dtype,
-        )
+        layer = {
+            "is_half_body": is_half_body,
+            "cut_axis": cut_axis,
+            "max_label": max_label,
+            "result_dtype": result_dtype,
+        }
         if _is_whole(blocks, label_image) and label_image.any():
             return _subdivide_label_block(label_image, **layer)
         result = np.zeros(label_image.shape, dtype=result_dtype)

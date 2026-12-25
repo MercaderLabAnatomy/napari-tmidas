@@ -40,9 +40,7 @@ def _should_emit_cellpose_log_line(line: str) -> bool:
     text = str(line or "").strip()
     if not text:
         return False
-    if text.startswith(_NOISY_CELLPOSE_PREFIXES):
-        return False
-    return True
+    return not text.startswith(_NOISY_CELLPOSE_PREFIXES)
 
 
 def _transform_cellpose_log_line(
@@ -60,7 +58,7 @@ def _transform_cellpose_log_line(
     if text.startswith("DISTRIBUTED_PROGRESS_TOTAL="):
         try:
             total = int(text.split("=", 1)[1].strip())
-        except Exception:
+        except ValueError:
             total = 0
         progress_state["total"] = max(0, total)
         progress_state["done"] = 0
@@ -75,8 +73,8 @@ def _transform_cellpose_log_line(
             pct = min(100.0, 100.0 * progress_state["done"] / total)
             return (
                 True,
-                "Distributed Cellpose progress: "
-                f"{progress_state['done']}/{total} blocks ({pct:.1f}%)",
+                ("Distributed Cellpose progress: "
+                f"{progress_state['done']}/{total} blocks ({pct:.1f}%)"),
             )
         return (
             True,
@@ -86,7 +84,7 @@ def _transform_cellpose_log_line(
     if text.startswith("CELLPOSE_PROGRESS="):
         try:
             value = int(float(text.split("=", 1)[1].strip()))
-        except Exception:
+        except (ValueError, OverflowError):
             return True, None
         value = max(0, min(100, value))
         last = int(progress_state.get("cellpose_last_pct", -1))
@@ -101,7 +99,7 @@ def _transform_cellpose_log_line(
 def _version_tuple(version: str):
     """Convert a version string like v4.2.1.1 to a comparable integer tuple."""
     if not version:
-        return tuple()
+        return ()
 
     cleaned = str(version).strip().lower()
     if cleaned.startswith("v"):
@@ -338,7 +336,7 @@ class CellposeEnvironmentManager(BaseEnvironmentManager):
                 check=False,
             )
             return result.stdout.strip().endswith("True")
-        except Exception:
+        except Exception:  # noqa: BLE001 - a failed probe means not available
             return False
 
     def is_package_installed(self) -> bool:
@@ -432,7 +430,7 @@ class CellposeEnvironmentManager(BaseEnvironmentManager):
                         parsed = line.split(":", 1)[1].strip()
                         if parsed:
                             return parsed
-        except Exception:
+        except Exception:  # noqa: BLE001 - None means the version is unknown
             pass
 
         return None
@@ -474,7 +472,7 @@ class CellposeEnvironmentManager(BaseEnvironmentManager):
                 if dbg.stderr:
                     debug_lines.append("pip show cellpose stderr:")
                     debug_lines.append(dbg.stderr.strip())
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - part of the debug report
                 debug_lines.append(f"pip show probe failed: {exc}")
 
             debug_blob = "\n".join(debug_lines)

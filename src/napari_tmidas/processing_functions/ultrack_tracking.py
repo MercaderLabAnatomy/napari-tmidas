@@ -695,10 +695,10 @@ def _verify_and_fix_ultrack_env(env_name: str = "ultrack") -> bool:
         print("✓ All missing packages installed successfully")
         return True
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - reported with manual install steps
         print(f"✗ Error installing packages: {e}")
         print("Please manually install missing packages:")
-        for pkg_name, pkg_spec in missing_packages:
+        for _, pkg_spec in missing_packages:
             print(f"  {env_python} -m pip install {pkg_spec}")
         return False
 
@@ -922,7 +922,6 @@ def ultrack_ensemble_tracking(
     # CRITICAL: Only process files that match the FIRST suffix to avoid redundant processing
     # When ensemble has _cp_labels.tif and _convpaint_labels.tif, only process _cp_labels.tif
     first_suffix = suffix_list[0]
-    first_suffix_stem = first_suffix.replace(".tif", "").replace(".tiff", "")
 
     input_filename = Path(img_path).name
     if not input_filename.endswith(first_suffix):

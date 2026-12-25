@@ -156,7 +156,7 @@ except Exception as e:
             try:
                 urllib.request.urlretrieve(url, checkpoint_path)
                 print(f"✓ Model checkpoint downloaded to {checkpoint_path}")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - reported with manual download steps
                 print(f"⚠ Failed to download model checkpoint: {e}")
                 print(
                     "You can manually download it from the URL above and place it in:"

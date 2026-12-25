@@ -263,7 +263,9 @@ class ProcessingWorker(QThread):
 
             # Process each image in the list
             all_processed_images = []
-            for img_idx, (img_to_process, ch_idx) in enumerate(zip(images_to_process, channel_indices, strict=False)):
+            for img_to_process, ch_idx in zip(
+                images_to_process, channel_indices, strict=False
+            ):
                 # Apply the processing function
                 proc_params = {
                     "_source_filepath": filepath,
@@ -437,7 +439,7 @@ def load_image_file(filepath: str) -> Union[np.ndarray, list, Any]:
                     if arrays_list:
                         return np.array(arrays_list[0][1])
                 return np.array(root)
-            except Exception:
+            except Exception:  # noqa: BLE001 - falls through to the next reader
                 pass
 
         # Try tifffile
@@ -459,7 +461,7 @@ def _best_tiff_compression() -> str:
 
         if imagecodecs.ZSTD.available:
             return "zstd"
-    except Exception:
+    except Exception:  # noqa: BLE001 - zstd is optional, zlib always works
         pass
     return "zlib"
 
@@ -486,7 +488,7 @@ def load_image_file_lazy(filepath: str) -> Union[np.ndarray, list, Any]:
             from napari_tmidas._file_selector import load_zarr_basic
 
             return load_zarr_basic(filepath)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - reported; falls back to an eager load
         print(f"Lazy load failed for {filepath} ({exc}); falling back to eager load.")
 
     return load_image_file(filepath)
@@ -572,8 +574,7 @@ def save_image_file(image: np.ndarray, filepath: str, dtype=None):
                 if slab.ndim <= 2:
                     yield slab
                 else:
-                    for page in slab.reshape((-1,) + slab.shape[-2:]):
-                        yield page
+                    yield from slab.reshape((-1,) + slab.shape[-2:])
 
         tifffile.imwrite(
             filepath,

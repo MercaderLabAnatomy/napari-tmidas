@@ -607,7 +607,9 @@ def _segment_time_series_streaming(
                 frame, model_path, image_downsample, use_cpu, gpu_id=gpu_id
             )
 
-        buffer[t] = _postprocess_timepoint(
+        # Ruff loses track of `buffer` because the enclosing function deletes
+        # it in its `finally`, which runs after every timepoint is done.
+        buffer[t] = _postprocess_timepoint(  # noqa: F821 - see above
             labels, background_label, output_type, is_3d
         )
         del frame, labels
@@ -700,11 +702,14 @@ def _segment_with_convpaint(
     if use_cpu and torch is not None:
         model._param.fe_use_gpu = False
         # Move model to CPU if it's on GPU
-        if hasattr(model, 'fe_model') and hasattr(model.fe_model, 'device'):
-            if 'cuda' in str(model.fe_model.device):
-                model.fe_model.device = torch.device('cpu')
-                model.fe_model.model = model.fe_model.model.cpu()
-                print("  Moved feature extractor model to CPU")
+        if (
+            hasattr(model, 'fe_model')
+            and hasattr(model.fe_model, 'device')
+            and 'cuda' in str(model.fe_model.device)
+        ):
+            model.fe_model.device = torch.device('cpu')
+            model.fe_model.model = model.fe_model.model.cpu()
+            print("  Moved feature extractor model to CPU")
     elif (
         gpu_id is not None
         and torch is not None

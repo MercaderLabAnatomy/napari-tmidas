@@ -83,11 +83,6 @@ def test_trackastra_tracking_uses_zarr_raw_for_tif_label(tmp_path, monkeypatch):
     monkeypatch.setattr(trackastra_mod._trackastra_env, "ensure_env_ready", lambda: True)
     monkeypatch.setattr(trackastra_mod, "create_trackastra_script", fake_create_trackastra_script)
     monkeypatch.setattr(trackastra_mod.subprocess, "run", fake_subprocess_run)
-    monkeypatch.setattr(
-        trackastra_mod,
-        "imread",
-        lambda path: np.zeros((2, 8, 8), dtype=np.uint16),
-    )
 
     image = np.zeros((2, 8, 8), dtype=np.uint32)
     result = trackastra_mod.trackastra_tracking(

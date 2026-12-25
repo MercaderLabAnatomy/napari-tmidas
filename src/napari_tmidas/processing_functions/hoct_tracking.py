@@ -364,7 +364,7 @@ def _peek_raw_shape(raw_path: str):
     if raw_path.lower().endswith(".zarr"):
         try:
             return _open_zarr_array(raw_path).shape
-        except Exception:
+        except Exception:  # noqa: BLE001 - None means the shape is unknown
             return None
 
     with tifffile.TiffFile(raw_path) as tif:
@@ -399,7 +399,7 @@ def _zarr_axes(zarr_path: str):
 
     try:
         return detect_axes_from_zarr_path(zarr_path)
-    except Exception:
+    except Exception:  # noqa: BLE001 - None means the axes are unknown
         return None
 
 
@@ -1207,7 +1207,7 @@ def hoct_tracking(
             )
             staged_paths.append(solver_config)
             _write_no_division_config(solver_config)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - reported; None marks the file as failed
         print(f"[{label_tag}] Failed to prepare HOCT inputs: {exc}")
         _cleanup_paths(staged_paths)
         return None
@@ -1304,7 +1304,7 @@ def hoct_tracking(
         res_track = ctc_dir / "res_track.txt"
         if res_track.exists():
             ctc_res_track_to_lineage(str(res_track), str(output_path))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - reported; None marks the file as failed
         print(f"Failed to assemble HOCT CTC output: {exc}")
         return None
     finally:

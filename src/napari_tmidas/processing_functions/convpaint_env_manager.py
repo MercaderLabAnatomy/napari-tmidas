@@ -101,7 +101,7 @@ class ConvpaintEnvironmentManager(BaseEnvironmentManager):
 
                             print(f"Detected CUDA {cuda_ver}, using cu124 as fallback")
                             return "cu124"
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - reported; falls back to the CPU build
             print(f"Could not detect CUDA version: {e}")
 
         return "cpu"
