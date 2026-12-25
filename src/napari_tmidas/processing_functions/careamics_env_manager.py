@@ -214,7 +214,7 @@ try:
                      {args_dict.get('tile_size_x', 64)})
         tile_overlap = ({args_dict.get('tile_overlap_y', 32)},
                        {args_dict.get('tile_overlap_x', 32)})
-        
+
         print("Processing 2D image...")
         prediction = model.predict(
             source=image,
@@ -224,24 +224,24 @@ try:
             tta={args_dict.get('use_tta', True)},
         )
         prediction = np.squeeze(prediction)
-        
+
     elif dims == 3 and image.shape[0] <= 10:
         # TYX - 2D with time (iterate through timepoints)
         t_size = image.shape[0]
         print(f"Processing 2D+time (T={{{{t_size}}}})...")
-        
+
         tile_size = ({args_dict.get('tile_size_y', 64)},
                      {args_dict.get('tile_size_x', 64)})
         tile_overlap = ({args_dict.get('tile_overlap_y', 32)},
                        {args_dict.get('tile_overlap_x', 32)})
-        
+
         # Pre-allocate result array
         prediction = np.zeros_like(image)
-        
+
         # Process each timepoint
         for t in range(t_size):
             print(f"  T={{t+1}}/{{t_size}}...", end=" ", flush=True)
-            
+
             pred_t = model.predict(
                 source=image[t],
                 tile_size=tile_size,
@@ -251,18 +251,18 @@ try:
             )
             prediction[t] = np.squeeze(pred_t)
             print("\u2713")
-            
+
     elif dims == 3:
         # ZYX - 3D image
         print(f"Processing 3D (Z={{{{image.shape[0]}}}})...")
-        
+
         tile_size = ({args_dict.get('tile_size_z', 64)},
                      {args_dict.get('tile_size_y', 64)},
                      {args_dict.get('tile_size_x', 64)})
         tile_overlap = ({args_dict.get('tile_overlap_z', 32)},
                        {args_dict.get('tile_overlap_y', 32)},
                        {args_dict.get('tile_overlap_x', 32)})
-        
+
         prediction = model.predict(
             source=image,
             tile_size=tile_size,
@@ -271,26 +271,26 @@ try:
             tta={args_dict.get('use_tta', True)},
         )
         prediction = np.squeeze(prediction)
-        
+
     elif dims == 4:
         # TZYX - 3D with time (iterate through timepoints)
         t_size = image.shape[0]
         print(f"Processing 3D+time (T={{{{t_size}}}}, Z={{{{image.shape[1]}}}})...")
-        
+
         tile_size = ({args_dict.get('tile_size_z', 64)},
                      {args_dict.get('tile_size_y', 64)},
                      {args_dict.get('tile_size_x', 64)})
         tile_overlap = ({args_dict.get('tile_overlap_z', 32)},
                        {args_dict.get('tile_overlap_y', 32)},
                        {args_dict.get('tile_overlap_x', 32)})
-        
+
         # Pre-allocate result array
         prediction = np.zeros_like(image)
-        
+
         # Process each timepoint
         for t in range(t_size):
             print(f"  T={{{{t+1}}}}/{{{{t_size}}}}...", end=" ", flush=True)
-            
+
             pred_t = model.predict(
                 source=image[t],
                 tile_size=tile_size,
@@ -327,7 +327,7 @@ except Exception as e:
     try:
         # Run the script in the dedicated environment with real-time output
         env_python = get_env_python_path()
-        
+
         # Use Popen for real-time output streaming
         process = subprocess.Popen(
             [env_python, script_file.name],
@@ -337,33 +337,33 @@ except Exception as e:
             bufsize=1,
             universal_newlines=True
         )
-        
+
         # Collect output while streaming it
         stdout_lines = []
         stderr_lines = []
-        
+
         # Stream stdout in real-time
         for line in process.stdout:
             print(line, end='')
             stdout_lines.append(line)
-        
+
         # Wait for process to complete and get stderr
         process.wait()
         stderr_output = process.stderr.read()
         if stderr_output:
             stderr_lines.append(stderr_output)
-        
+
         # Check for errors
         if process.returncode != 0:
             error_output = stderr_output + ''.join(stdout_lines)
-            
+
             # Check if this is a version mismatch error
             is_version_mismatch = (
                 "Lightning v" in error_output and "newer than" in error_output
             ) or (
                 "size mismatch" in error_output and retry_count == 0
             )
-            
+
             if is_version_mismatch and retry_count == 0:
                 print("\n⚠️  Detected version mismatch between checkpoint and environment")
                 print("🔄 Recreating environment with updated dependencies...\n")
@@ -371,7 +371,7 @@ except Exception as e:
                 print("\n✓ Environment recreated. Retrying...\n")
                 # Retry once with the new environment
                 return run_careamics_in_env(func_name, args_dict, retry_count=1)
-            
+
             print("Error in CAREamics processing:")
             if stderr_output:
                 print(stderr_output)

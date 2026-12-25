@@ -5,7 +5,7 @@ Processing worker for batch image processing.
 import concurrent.futures
 import inspect
 import os
-from typing import Any, List, Union
+from typing import Any, Union
 
 import numpy as np
 
@@ -180,12 +180,12 @@ class ProcessingWorker(QThread):
             channel_param = self.param_values.get("channel", None) if self.param_values else None
             images_to_process = []
             channel_indices = []
-            
+
             if channel_param is not None:
                 try:
                     from napari_tmidas._file_selector import (
-                        detect_channels_in_image,
                         detect_channels_from_zarr_path,
+                        detect_channels_in_image,
                     )
                     # For zarr files use metadata-based detection (same logic as the UI)
                     if filepath.lower().endswith(".zarr") or (
@@ -195,12 +195,12 @@ class ProcessingWorker(QThread):
                         num_channels, channel_axis = detect_channels_from_zarr_path(filepath)
                     else:
                         num_channels, channel_axis = detect_channels_in_image(image_data)
-                    
+
                     if num_channels > 1:
                         if channel_axis == -1:
                             # Channels are in separate layers (multi-layer OME-Zarr)
                             print(f"Detected {num_channels} channels in separate layers")
-                            
+
                             if channel_param == "all":
                                 # Process all layers
                                 print(f"Processing all {num_channels} layers")
@@ -263,7 +263,7 @@ class ProcessingWorker(QThread):
 
             # Process each image in the list
             all_processed_images = []
-            for img_idx, (img_to_process, ch_idx) in enumerate(zip(images_to_process, channel_indices)):
+            for img_idx, (img_to_process, ch_idx) in enumerate(zip(images_to_process, channel_indices, strict=False)):
                 # Apply the processing function
                 proc_params = {
                     "_source_filepath": filepath,
@@ -298,7 +298,7 @@ class ProcessingWorker(QThread):
                 # Multiple channels were processed separately
                 processed_files = []
                 base_name = os.path.splitext(os.path.basename(filepath))[0]
-                
+
                 for processed_image, ch_idx in all_processed_images:
                     if processed_image is None or is_folder_function:
                         continue
@@ -316,7 +316,7 @@ class ProcessingWorker(QThread):
                     # Save the processed image
                     save_image_file(processed_image, output_path, image_dtype)
                     processed_files.append(output_path)
-                
+
                 return {
                     "original_file": filepath,
                     "processed_files": processed_files,
@@ -353,7 +353,7 @@ class ProcessingWorker(QThread):
                         "_middle",
                         "_outer",
                     ]
-                    for img, layer_name in zip(processed_image, layer_names):
+                    for img, layer_name in zip(processed_image, layer_names, strict=False):
                         if not isinstance(img, np.ndarray):
                             continue
 
@@ -418,7 +418,7 @@ class ProcessingWorker(QThread):
             raise
 
 
-def load_image_file(filepath: str) -> Union[np.ndarray, List, Any]:
+def load_image_file(filepath: str) -> Union[np.ndarray, list, Any]:
     """
     Load image from file, supporting both TIFF and Zarr formats with proper metadata handling
     """
@@ -439,11 +439,11 @@ def load_image_file(filepath: str) -> Union[np.ndarray, List, Any]:
                 return np.array(root)
             except Exception:
                 pass
-        
+
         # Try tifffile
         if _HAS_TIFFFILE:
             return tifffile.imread(filepath)
-        
+
         # Last resort: numpy
         return np.load(filepath)
 
@@ -464,7 +464,7 @@ def _best_tiff_compression() -> str:
     return "zlib"
 
 
-def load_image_file_lazy(filepath: str) -> Union[np.ndarray, List, Any]:
+def load_image_file_lazy(filepath: str) -> Union[np.ndarray, list, Any]:
     """
     Lazily load an image as a dask array, avoiding full materialization.
 

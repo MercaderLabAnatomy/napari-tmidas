@@ -147,7 +147,7 @@ def group_files_by_common_substring(file_lists, channels):
     }
 
     # Create a dictionary to store groups
-    groups = defaultdict(lambda: {channel: None for channel in channels})
+    groups = defaultdict(lambda: dict.fromkeys(channels))
 
     # Iterate over all files in the first channel
     for file1 in base_files[channels[0]]:
@@ -236,7 +236,7 @@ class _ColocalizationRecord:
             # error_occurred reports a file set as str(tuple)
             self._pair_by_text = {
                 str(original): pair
-                for original, pair in zip(file_pairs, pairs)
+                for original, pair in zip(file_pairs, pairs, strict=False)
             }
             files = list(dict.fromkeys(p for pair in pairs for p in pair))
             input_folder = (
@@ -1412,7 +1412,7 @@ class ColocalizationWorker(QThread):
 
         return {
             int(label): float(mean)
-            for label, mean in zip(c2_labels.tolist(), means.tolist())
+            for label, mean in zip(c2_labels.tolist(), means.tolist(), strict=False)
         }
 
     def calculate_individual_c2_sizes(self, image_c2, mask_roi, image_c3=None):
@@ -1442,7 +1442,7 @@ class ColocalizationWorker(QThread):
 
         return {
             int(label): int(size)
-            for label, size in zip(c2_labels.tolist(), sizes.tolist())
+            for label, size in zip(c2_labels.tolist(), sizes.tolist(), strict=False)
         }
 
     def count_positive_objects(
@@ -2661,7 +2661,7 @@ def replay_colocalization_run(
     if not present and len(folders) >= 2 and len(patterns) == len(folders):
         file_lists = {
             f"CH{i + 1}": sorted(glob.glob(os.path.join(folder, pattern)))
-            for i, (folder, pattern) in enumerate(zip(folders, patterns))
+            for i, (folder, pattern) in enumerate(zip(folders, patterns, strict=False))
         }
         present = [
             tuple(files)

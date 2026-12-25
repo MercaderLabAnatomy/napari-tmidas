@@ -88,7 +88,7 @@ class TestMergeSmallLabels:
         # Label 2: occupies columns 6-9 (narrow contact with small)
         img[0:7, 6:10] = 2  # 28 voxels – same global size, less contact
         # Small label in the middle column 4-5, full height: 14 voxels
-        img[0:7, 4:6] = 3  # 14 voxels, touches 1 on left and 2 on right equally? 
+        img[0:7, 4:6] = 3  # 14 voxels, touches 1 on left and 2 on right equally?
         # Make label 1 have more contact: shift small label one step right
         # Small label occupies col 5 only (7 voxels), touching label 1 at col 4 (no!)
         # Actually let's place it differently:

@@ -17,7 +17,7 @@ import struct
 import traceback
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Union
 
 import dask.array as da
 import napari
@@ -369,7 +369,7 @@ class FormatLoader:
         raise NotImplementedError()
 
     @staticmethod
-    def get_metadata(filepath: str, series_index: int) -> Dict:
+    def get_metadata(filepath: str, series_index: int) -> dict:
         return {}
 
 
@@ -717,7 +717,7 @@ class LIFLoader(FormatLoader):
             return da.concatenate(dask_chunks, axis=0)
 
     @staticmethod
-    def get_metadata(filepath: str, series_index: int) -> Dict:
+    def get_metadata(filepath: str, series_index: int) -> dict:
         """Extract metadata with better error handling"""
         # Normalize the file path
         filepath = os.path.abspath(os.path.expanduser(filepath))
@@ -965,7 +965,7 @@ class ND2Loader(FormatLoader):
             return nd2.imread(filepath, dask=False)
 
     @staticmethod
-    def get_metadata(filepath: str, series_index: int) -> Dict:
+    def get_metadata(filepath: str, series_index: int) -> dict:
         """Extract metadata with proper handling of series information"""
         # Normalize the file path
         filepath = os.path.abspath(os.path.expanduser(filepath))
@@ -1101,7 +1101,7 @@ class TIFFSlideLoader(FormatLoader):
                 ) from e
 
     @staticmethod
-    def get_metadata(filepath: str, series_index: int) -> Dict:
+    def get_metadata(filepath: str, series_index: int) -> dict:
         # Normalize the file path
         filepath = os.path.abspath(os.path.expanduser(filepath))
 
@@ -1397,7 +1397,7 @@ class CZILoader(FormatLoader):
             ) from e
 
     @staticmethod
-    def _read_libczi_plane(czidoc, plane: Dict[str, int], scene_id):
+    def _read_libczi_plane(czidoc, plane: dict[str, int], scene_id):
         """Read one plane through libCZI, without the trailing sample axis."""
         if scene_id is not None:
             return czidoc.read(plane=plane, scene=scene_id).squeeze()
@@ -1433,7 +1433,7 @@ class CZILoader(FormatLoader):
         return reader, (rect.x, rect.y, rect.w, rect.h)
 
     @staticmethod
-    def get_metadata(filepath: str, series_index: int) -> Dict:
+    def get_metadata(filepath: str, series_index: int) -> dict:
         """Extract metadata using correct pylibCZIrw API"""
         # Normalize the file path
         filepath = os.path.abspath(os.path.expanduser(filepath))
@@ -1561,7 +1561,7 @@ class CZILoader(FormatLoader):
     TIME_INTERVAL_TOLERANCE = 0.05
 
     @staticmethod
-    def _time_interval_metadata(filepath: str, czidoc) -> Dict[str, float]:
+    def _time_interval_metadata(filepath: str, czidoc) -> dict[str, float]:
         """
         Frame interval in seconds for a time series.
 
@@ -1571,7 +1571,7 @@ class CZILoader(FormatLoader):
         value can be far off. ``time_interval_set`` is the set value. When
         no timestamps can be read the set value is used as the interval.
         """
-        result: Dict[str, float] = {}
+        result: dict[str, float] = {}
         try:
             nominal = CZILoader._extract_time_interval_from_xml(
                 czidoc.raw_metadata
@@ -1615,7 +1615,7 @@ class CZILoader(FormatLoader):
         return result
 
     @staticmethod
-    def _extract_time_interval_from_xml(raw_xml: str) -> Optional[float]:
+    def _extract_time_interval_from_xml(raw_xml: str) -> float | None:
         """Set interval of the ZEN time series experiment, in seconds."""
         if not isinstance(raw_xml, str):
             return None
@@ -1641,7 +1641,7 @@ class CZILoader(FormatLoader):
 
     @staticmethod
     def _extract_scale_from_xml(
-        metadata_xml: Union[str, Dict[str, Any]], dimension: str
+        metadata_xml: Union[str, dict[str, Any]], dimension: str
     ) -> float:
         """
         Extract scale information from CZI XML metadata
@@ -1839,7 +1839,7 @@ class AcquiferLoader(FormatLoader):
             ) from e
 
     @staticmethod
-    def get_metadata(filepath: str, series_index: int) -> Dict:
+    def get_metadata(filepath: str, series_index: int) -> dict:
         # Normalize the file path
         filepath = os.path.abspath(os.path.expanduser(filepath))
 
@@ -1908,7 +1908,7 @@ CONVERSION_WIDGET = "file_conversion"
 
 def get_file_loader(
     filepath: str, loaders=DEFAULT_LOADERS
-) -> Optional[FormatLoader]:
+) -> FormatLoader | None:
     """The first of ``loaders`` that can read ``filepath``, else None."""
     for loader in loaders:
         if loader.can_load(filepath):
@@ -1951,7 +1951,7 @@ def _ome_tiff_metadata(metadata: dict, ndim: int) -> dict:
     return ome
 
 
-def _positive_float(value) -> Optional[float]:
+def _positive_float(value) -> float | None:
     try:
         value = float(value)
     except (TypeError, ValueError):
@@ -2023,8 +2023,8 @@ class _ConversionOutcomes:
         self._next = 0
         self.output_folder = output_folder
         self.use_zarr = use_zarr
-        self.results: List[Dict[str, Any]] = []
-        self.errors: List[Dict[str, Any]] = []
+        self.results: list[dict[str, Any]] = []
+        self.errors: list[dict[str, Any]] = []
 
     def add(self, filepath: str, success: bool, message: str):
         try:
@@ -2100,7 +2100,7 @@ class ScanFolderWorker(QThread):
     finished = Signal(list)
     error = Signal(str)
 
-    def __init__(self, folder: str, filters: List[str]):
+    def __init__(self, folder: str, filters: list[str]):
         super().__init__()
         self.folder = folder
         self.filters = filters
@@ -2155,7 +2155,7 @@ class ConversionWorker(QThread):
 
     def __init__(
         self,
-        files_to_convert: List[Tuple[str, int]],
+        files_to_convert: list[tuple[str, int]],
         output_folder: str,
         use_zarr: bool,
         file_loader_func,
@@ -2167,7 +2167,7 @@ class ConversionWorker(QThread):
         self.get_file_loader = file_loader_func
         self.running = True
         # Read-back problems of the file converted last (see _output_qc).
-        self.last_qc_problems: List[str] = []
+        self.last_qc_problems: list[str] = []
 
     def run(self):
         success_count = 0
@@ -2273,8 +2273,8 @@ class ConversionWorker(QThread):
         return any(token in error_message for token in known_czi_read_errors)
 
     def _write_conversion_report(
-        self, conversion_results: List[Dict[str, Union[str, int]]]
-    ) -> Optional[str]:
+        self, conversion_results: list[dict[str, Union[str, int]]]
+    ) -> str | None:
         """Write a CSV report with per-file conversion status."""
         if not conversion_results:
             return None
@@ -2454,7 +2454,7 @@ class ConversionWorker(QThread):
         dask_array: da.Array,
         output_path: str,
         use_bigtiff: bool,
-        metadata: Optional[dict] = None,
+        metadata: dict | None = None,
     ) -> bool:
         """Save large Dask array to TIF using chunked writing"""
         try:
@@ -2716,7 +2716,7 @@ class ConversionWorker(QThread):
         scale_transform = {"type": "scale", "scale": scales}
 
         # Keep one concise, user-useful spatial metadata line in normal mode.
-        axis_to_scale = {axis: scale for axis, scale in zip(axes, scales)}
+        axis_to_scale = {axis: scale for axis, scale in zip(axes, scales, strict=False)}
         if "x" in axis_to_scale or "y" in axis_to_scale or "z" in axis_to_scale:
             x_um = axis_to_scale.get("x", 1.0)
             y_um = axis_to_scale.get("y", 1.0)
@@ -2730,10 +2730,10 @@ class ConversionWorker(QThread):
 
     def _build_pyramid_coordinate_transformations(
         self,
-        scale_transform: Optional[dict],
+        scale_transform: dict | None,
         axes: str,
-        pyramid_factors: Tuple[int, ...],
-    ) -> Optional[List[List[dict]]]:
+        pyramid_factors: tuple[int, ...],
+    ) -> list[list[dict]] | None:
         """Build one coordinate transform entry per pyramid level for OME-Zarr."""
         if not scale_transform:
             return None
@@ -2755,7 +2755,7 @@ class ConversionWorker(QThread):
 
         for factor in level_factors:
             level_scales = []
-            for axis, base_scale in zip(axes, base_scales):
+            for axis, base_scale in zip(axes, base_scales, strict=False):
                 if axis in {"x", "y"}:
                     level_scales.append(float(base_scale) * factor)
                 else:
@@ -2770,33 +2770,33 @@ class ConversionWorker(QThread):
     def _fix_ome_zarr_pyramid_naming(self, zarr_store_path: Union[str, Path]) -> None:
         """
         Fix non-standard ome_zarr pyramid naming (s0,s1,s2,... → 0,1,2,...)
-        
+
         ome_zarr v0.14+ writes pyramid levels as s0, s1, s2, etc., which is
         non-compliant with the OME-Zarr NGFF specification (which requires 0, 1, 2).
         This function renames the directories and updates metadata accordingly.
         """
         import json
-        
+
         try:
             zarr_path = Path(zarr_store_path)
-            
+
             # Find all s0, s1, s2, ... subdirectories
-            scale_dirs = sorted([d for d in zarr_path.iterdir() 
-                                if d.is_dir() and d.name.startswith('s') 
+            scale_dirs = sorted([d for d in zarr_path.iterdir()
+                                if d.is_dir() and d.name.startswith('s')
                                 and d.name[1:].isdigit()])
-            
+
             if not scale_dirs:
                 # No s0, s1, s2 directories found - already using standard naming or empty
                 return
-            
+
             _debug_print(f"Fixing ome_zarr pyramid naming in {zarr_path}")
-            
+
             # Create mapping: s0→0, s1→1, etc.
             rename_mapping = {}
             for scale_dir in scale_dirs:
                 new_name = scale_dir.name[1:]  # Strip 's' prefix
                 rename_mapping[scale_dir.name] = new_name
-            
+
             # Rename directories s0→0, s1→1, etc.
             for old_name, new_name in rename_mapping.items():
                 old_path = zarr_path / old_name
@@ -2804,18 +2804,18 @@ class ConversionWorker(QThread):
                 if old_path.exists():
                     _debug_print(f"  Renaming {old_name} → {new_name}")
                     shutil.move(str(old_path), str(new_path))
-            
+
             # Update metadata in zarr.json
             zarr_json_path = zarr_path / "zarr.json"
             if zarr_json_path.exists():
                 try:
-                    with open(zarr_json_path, 'r') as f:
+                    with open(zarr_json_path) as f:
                         zarr_json = json.load(f)
-                    
+
                     # Update multiscales dataset paths
                     ome = zarr_json.get('attributes', {}).get('ome', {})
                     multiscales = ome.get('multiscales', [])
-                    
+
                     for ms in multiscales:
                         datasets = ms.get('datasets', [])
                         for ds in datasets:
@@ -2823,16 +2823,16 @@ class ConversionWorker(QThread):
                             if old_path in rename_mapping:
                                 ds['path'] = rename_mapping[old_path]
                                 _debug_print(f"  Updated metadata: {old_path} → {ds['path']}")
-                    
+
                     # Write updated metadata back
                     with open(zarr_json_path, 'w') as f:
                         json.dump(zarr_json, f, indent=2)
-                    
+
                     _debug_print("Pyramid naming fix complete - NGFF compliant")
-                
+
                 except (json.JSONDecodeError, OSError, KeyError) as e:
                     _debug_print(f"Warning: Could not update zarr.json metadata: {e}")
-        
+
         except Exception as e:
             _debug_print(f"Warning: Pyramid naming fix failed: {e}")
             # Don't raise - this is post-processing, conversion is already successful
@@ -3052,7 +3052,7 @@ class MicroscopyImageConverterWidget(QWidget):
         if total > 0:
             self.scan_progress.setValue(int(current * 100 / total))
 
-    def process_found_files(self, found_files: List[str]):
+    def process_found_files(self, found_files: list[str]):
         """Process found files and add to table"""
         self.scan_progress.setVisible(False)
         self.cancel_button.setVisible(False)
@@ -3139,7 +3139,7 @@ class MicroscopyImageConverterWidget(QWidget):
             return "CZI"
         return "Unknown"
 
-    def get_file_loader(self, filepath: str) -> Optional[FormatLoader]:
+    def get_file_loader(self, filepath: str) -> FormatLoader | None:
         """Get appropriate loader for file"""
         return get_file_loader(filepath, self.loaders)
 
@@ -3270,7 +3270,7 @@ class MicroscopyImageConverterWidget(QWidget):
             )
 
     def _start_conversion_worker(
-        self, files_to_convert: List[Tuple[str, int]], output_folder: str
+        self, files_to_convert: list[tuple[str, int]], output_folder: str
     ):
         """Start the conversion worker thread"""
         use_zarr = self.zarr_radio.isChecked()
@@ -3498,13 +3498,13 @@ def napari_experimental_provide_dock_widget():
 
 
 def replay_conversion_run(
-    run: Dict[str, Any],
+    run: dict[str, Any],
     *,
-    input_folder: Optional[str] = None,
-    output_folder: Optional[str] = None,
+    input_folder: str | None = None,
+    output_folder: str | None = None,
     dry_run: bool = False,
     on_progress=print,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Repeat a recorded conversion run headless (no viewer, no widget).
 

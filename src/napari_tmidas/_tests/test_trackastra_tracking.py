@@ -1,6 +1,8 @@
 import numpy as np
 
-from napari_tmidas.processing_functions import trackastra_tracking as trackastra_mod
+from napari_tmidas.processing_functions import (
+    trackastra_tracking as trackastra_mod,
+)
 from napari_tmidas.processing_functions.trackastra_tracking import (
     TrackAstraEnvManager,
     _find_matching_raw_path,

@@ -91,7 +91,7 @@ def _iter_dimension_blocks(image: np.ndarray, dimension_order: str):
     independent_shape = [image.shape[i] for i in independent_positions]
     for combo in np.ndindex(*independent_shape):
         index = [slice(None)] * image.ndim
-        for pos, val in zip(independent_positions, combo):
+        for pos, val in zip(independent_positions, combo, strict=False):
             index[pos] = val
         index = tuple(index)
         yield index, image[index]
@@ -1430,13 +1430,14 @@ if SKIMAGE_AVAILABLE:
         # ── ZARR PATH ────────────────────────────────────────────────────────
         if is_zarr:
             try:
-                import zarr as zarr_lib
-                import dask.array as da
-                from ome_zarr.dask_utils import resize as dask_resize
-                from ome_zarr.writer import write_image
-                from ome_zarr.scale import Scaler
                 import re
                 import shutil
+
+                import dask.array as da
+                import zarr as zarr_lib
+                from ome_zarr.dask_utils import resize as dask_resize
+                from ome_zarr.scale import Scaler
+                from ome_zarr.writer import write_image
 
                 from napari_tmidas.processing_functions.ome_output_utils import (
                     _get_multiscales,

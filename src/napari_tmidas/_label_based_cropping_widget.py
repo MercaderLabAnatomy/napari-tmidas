@@ -10,8 +10,7 @@ It supports:
 """
 
 import os
-from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -96,10 +95,7 @@ from napari_tmidas.processing_functions.label_based_cropping import (
     _crop_image_with_label,
     _expand_label_to_3d,
     _expand_label_to_time,
-    _infer_axes,
-    label_based_cropping,
 )
-
 
 if not _HAS_QTPY:
 

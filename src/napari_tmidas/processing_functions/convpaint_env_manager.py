@@ -5,9 +5,9 @@ This module manages a dedicated virtual environment for napari-convpaint.
 
 import contextlib
 import os
-import textwrap
 import subprocess
 import tempfile
+import textwrap
 
 import tifffile
 
@@ -54,7 +54,7 @@ class ConvpaintEnvironmentManager(BaseEnvironmentManager):
     def __init__(self, cuda_version: str = "auto"):
         """
         Initialize the Convpaint environment manager.
-        
+
         Parameters:
         -----------
         cuda_version : str
@@ -85,7 +85,7 @@ class ConvpaintEnvironmentManager(BaseEnvironmentManager):
                             major, minor = cuda_ver.split('.')
                             major = int(major)
                             minor = int(minor)
-                            
+
                             # Map to PyTorch CUDA versions
                             if major == 13:
                                 return "cu130"
@@ -98,12 +98,12 @@ class ConvpaintEnvironmentManager(BaseEnvironmentManager):
                                     return "cu118"
                             elif major == 11:
                                 return "cu118"
-                            
+
                             print(f"Detected CUDA {cuda_ver}, using cu124 as fallback")
                             return "cu124"
         except Exception as e:
             print(f"Could not detect CUDA version: {e}")
-        
+
         return "cpu"
 
     def _install_dependencies(self, env_python: str) -> None:
@@ -287,7 +287,7 @@ def ensure_convpaint_env_ready():
 def create_convpaint_env(cuda_version: str = "auto"):
     """
     Create a dedicated virtual environment for napari-convpaint.
-    
+
     Parameters:
     -----------
     cuda_version : str
@@ -305,7 +305,7 @@ def recreate_convpaint_env(cuda_version: str = "auto"):
     """
     Delete and recreate the napari-convpaint environment.
     Useful for upgrading CUDA versions or updating dependencies.
-    
+
     Parameters:
     -----------
     cuda_version : str
@@ -313,7 +313,7 @@ def recreate_convpaint_env(cuda_version: str = "auto"):
         Default: "auto" (auto-detect from system)
     """
     print(f"Recreating napari-convpaint environment with CUDA version: {cuda_version}...")
-    
+
     if cuda_version != "auto":
         # Create a new manager with specified CUDA version
         custom_manager = ConvpaintEnvironmentManager(cuda_version=cuda_version)
@@ -498,19 +498,19 @@ print("Running segmentation...")
 try:
     segmentation = model.segment(image)
     print(f"Segmentation shape: {{segmentation.shape}}")
-    
+
     # Clear input image from memory immediately after segmentation
     del image
     gc.collect()
-    
+
     # Remove singleton dimensions if present
     segmentation = np.squeeze(segmentation)
     print(f"Final segmentation shape: {{segmentation.shape}}")
-    
+
     # Save output
     print("Saving output to: {output_path}")
     tifffile.imwrite("{output_path}", segmentation.astype(np.uint32), compression="zlib")
-    
+
 finally:
     # Clear memory regardless of success/failure
     try:

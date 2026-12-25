@@ -25,8 +25,9 @@ import secrets
 import sys
 import threading
 import time
+from collections.abc import Iterable
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any
 
 LOG_NAME = "tmidas_workflow.jsonl"
 MARKDOWN_NAME = "tmidas_workflow.md"
@@ -101,7 +102,7 @@ def _fallback_path(input_folder: str) -> str:
     )
 
 
-def resolve_log_path(input_folder: str, output_folder: Optional[str] = None) -> str:
+def resolve_log_path(input_folder: str, output_folder: str | None = None) -> str:
     """
     Return the log file a run on ``input_folder`` should append to.
 
@@ -154,8 +155,8 @@ def resolve_log_path(input_folder: str, output_folder: Optional[str] = None) -> 
 # ---------------------------------------------------------------------------
 # Environment
 # ---------------------------------------------------------------------------
-@functools.lru_cache(maxsize=None)
-def _package_versions() -> Dict[str, Optional[str]]:
+@functools.cache
+def _package_versions() -> dict[str, str | None]:
     from importlib import metadata
 
     versions = {}
@@ -167,7 +168,7 @@ def _package_versions() -> Dict[str, Optional[str]]:
     return versions
 
 
-def _plugin_version() -> Dict[str, Optional[str]]:
+def _plugin_version() -> dict[str, str | None]:
     try:
         from napari_tmidas import _version
 
@@ -184,7 +185,7 @@ def _plugin_version() -> Dict[str, Optional[str]]:
             return {"napari_tmidas": None, "commit": None}
 
 
-def _dedicated_env(function) -> Optional[Dict[str, Optional[str]]]:
+def _dedicated_env(function) -> dict[str, str | None] | None:
     """Name and Python version of the environment ``function`` runs in."""
     try:
         module_name = getattr(function, "__module__", "") or ""
@@ -222,9 +223,9 @@ def _dedicated_env(function) -> Optional[Dict[str, Optional[str]]]:
         return None
 
 
-def collect_environment(function=None) -> Dict[str, Any]:
+def collect_environment(function=None) -> dict[str, Any]:
     """Versions and settings that decide what a run produces."""
-    env: Dict[str, Any] = dict(_plugin_version())
+    env: dict[str, Any] = dict(_plugin_version())
     env["python"] = platform.python_version()
     env["platform"] = platform.platform()
     env["packages"] = dict(_package_versions())
@@ -255,7 +256,7 @@ def _json_default(obj):
     return repr(obj)
 
 
-def write_record(path: str, record: Dict[str, Any]) -> None:
+def write_record(path: str, record: dict[str, Any]) -> None:
     """Append one record as a line of JSON."""
     line = json.dumps(record, default=_json_default, ensure_ascii=False)
     with _lock:
@@ -267,7 +268,7 @@ def write_record(path: str, record: Dict[str, Any]) -> None:
             fh.flush()
 
 
-def read_records(path: str) -> List[Dict[str, Any]]:
+def read_records(path: str) -> list[dict[str, Any]]:
     """All records in ``path``; malformed lines are reported and skipped."""
     records = []
     with open(path, encoding="utf-8") as fh:
@@ -284,13 +285,13 @@ def read_records(path: str) -> List[Dict[str, Any]]:
     return records
 
 
-def merge_runs(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def merge_runs(records: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     One dict per run (``run_started`` updated with ``run_finished``) and one
     per event, in log order. A run without a finish record has status
     ``"started"``.
     """
-    runs: Dict[str, Dict[str, Any]] = {}
+    runs: dict[str, dict[str, Any]] = {}
     for record in records:
         kind = record.get("record")
         run_id = record.get("run_id") or f"line-{len(runs)}"
@@ -365,7 +366,7 @@ def render_markdown(path: str) -> str:
 # ---------------------------------------------------------------------------
 # Helpers shared by the widgets
 # ---------------------------------------------------------------------------
-def param_schema(parameters: Optional[Dict[str, Dict[str, Any]]]) -> Dict[str, Any]:
+def param_schema(parameters: dict[str, dict[str, Any]] | None) -> dict[str, Any]:
     """``{name: {"type", "default"}}`` from a registry ``parameters`` dict."""
     schema = {}
     for name, info in (parameters or {}).items():
@@ -377,7 +378,7 @@ def param_schema(parameters: Optional[Dict[str, Dict[str, Any]]]) -> Dict[str, A
     return schema
 
 
-def relative_path(path, folder: Optional[str]):
+def relative_path(path, folder: str | None):
     """``path`` relative to ``folder`` when inside it, else absolute."""
     if not path or not isinstance(path, (str, os.PathLike)):
         return path
@@ -392,7 +393,7 @@ def relative_path(path, folder: Optional[str]):
     return path
 
 
-def _relative_result(result: Dict[str, Any], folder: Optional[str]) -> Dict[str, Any]:
+def _relative_result(result: dict[str, Any], folder: str | None) -> dict[str, Any]:
     out = dict(result)
     for key in ("original_file", "processed_file", "file"):
         if key in out:
@@ -411,9 +412,9 @@ class WorkflowLog:
     """
 
     def __init__(self, input_folder, output_folder=None):
-        self.input_folder: Optional[str] = None
-        self.path: Optional[str] = None
-        self._t0: Dict[str, float] = {}
+        self.input_folder: str | None = None
+        self.path: str | None = None
+        self._t0: dict[str, float] = {}
         try:
             if input_folder:
                 self.input_folder = os.path.abspath(os.fspath(input_folder))
@@ -427,7 +428,7 @@ class WorkflowLog:
     def enabled(self) -> bool:
         return self.path is not None and not is_disabled()
 
-    def _write(self, record: Dict[str, Any]) -> bool:
+    def _write(self, record: dict[str, Any]) -> bool:
         try:
             write_record(self.path, record)
             return True
@@ -439,20 +440,20 @@ class WorkflowLog:
         self,
         *,
         widget: str,
-        function: Optional[str] = None,
-        params: Optional[Dict[str, Any]] = None,
-        param_schema: Optional[Dict[str, Any]] = None,
+        function: str | None = None,
+        params: dict[str, Any] | None = None,
+        param_schema: dict[str, Any] | None = None,
         files: Iterable = (),
-        input_suffix: Optional[str] = None,
-        output_folder: Optional[str] = None,
-        output_suffix: Optional[str] = None,
-        output_format: Optional[str] = None,
-        thread_count: Optional[int] = None,
-        dimension_order: Optional[str] = None,
+        input_suffix: str | None = None,
+        output_folder: str | None = None,
+        output_suffix: str | None = None,
+        output_format: str | None = None,
+        thread_count: int | None = None,
+        dimension_order: str | None = None,
         replayable: bool = True,
         func=None,
-        extra: Optional[Dict[str, Any]] = None,
-    ) -> Optional[str]:
+        extra: dict[str, Any] | None = None,
+    ) -> str | None:
         """Write the ``run_started`` record; return the run id."""
         if not self.enabled:
             return None
@@ -497,11 +498,11 @@ class WorkflowLog:
 
     def run_finished(
         self,
-        run_id: Optional[str],
+        run_id: str | None,
         *,
         status: str,
-        results: Iterable[Dict[str, Any]] = (),
-        errors: Iterable[Dict[str, Any]] = (),
+        results: Iterable[dict[str, Any]] = (),
+        errors: Iterable[dict[str, Any]] = (),
     ) -> None:
         """Write the ``run_finished`` record and re-render the markdown."""
         if not run_id or not self.enabled:
@@ -535,7 +536,7 @@ class WorkflowLog:
         widget: str,
         file=None,
         output=None,
-        extra: Optional[Dict[str, Any]] = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         """Record a manual, non-replayable action such as a saved edit."""
         if not self.enabled:

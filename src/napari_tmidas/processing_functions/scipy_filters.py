@@ -208,13 +208,13 @@ if SCIPY_AVAILABLE:
 
         if scale_factor < 1.0:
             # Place smaller objects in center
-            slices = tuple(slice(o, o + s) for o, s in zip(offset, new_shape))
+            slices = tuple(slice(o, o + s) for o, s in zip(offset, new_shape, strict=False))
             result[slices] = scaled
         else:
             # Extract center region from larger objects
             slices = tuple(
                 slice(-o if o < 0 else 0, s - o if o < 0 else s)
-                for o, s in zip(offset, original_shape)
+                for o, s in zip(offset, original_shape, strict=False)
             )
             result = scaled[slices]
 

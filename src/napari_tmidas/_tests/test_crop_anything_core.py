@@ -456,7 +456,7 @@ class TestCropWithSelectedLabels:
             "scene_sam2_cropped.tif",
             "scene_sam2_labels.tif",
         ]
-        for record, kind in zip(records, ["cropped_image", "label_mask"]):
+        for record, kind in zip(records, ["cropped_image", "label_mask"], strict=False):
             assert record["record"] == "event"
             assert record["widget"] == "crop_anything"
             assert record["file"] == "scene.tif"

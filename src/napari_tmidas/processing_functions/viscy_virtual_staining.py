@@ -18,7 +18,6 @@ DOI: 10.7554/eLife.55502
 
 Note: This requires the viscy library to be installed in a dedicated environment.
 """
-from typing import Union
 
 import numpy as np
 

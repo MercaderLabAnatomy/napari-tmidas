@@ -12,7 +12,9 @@ import numpy as np
 import pytest
 
 from napari_tmidas._registry import BatchProcessingRegistry
-from napari_tmidas.processing_functions import discover_and_load_processing_functions
+from napari_tmidas.processing_functions import (
+    discover_and_load_processing_functions,
+)
 from napari_tmidas.processing_functions.ultrack_env_manager import (
     UltrackEnvironmentManager,
     is_env_created,
@@ -171,7 +173,7 @@ class TestUltrackTracking:
             assert output_path in script
             assert "min_area = 200" in script
             assert "max_neighbors = 5" in script
-    
+
     def test_ultrack_script_zarr_storage(self):
         """Test that ultrack script uses zarr for out-of-memory storage."""
         from napari_tmidas.processing_functions.ultrack_tracking import (
@@ -205,7 +207,7 @@ class TestUltrackTracking:
             assert "del labels_data" in script  # Should free RAM after zarr conversion
             assert "tempfile.mkdtemp" in script or "temp_dir" in script
             assert "out-of-memory" in script.lower() or "zarr storage" in script.lower()
-            
+
             # Check it creates zarr paths for intermediate arrays
             assert "foreground_path" in script or "foreground.zarr" in script
             assert "edges_path" in script or "edges.zarr" in script
@@ -318,22 +320,22 @@ class TestUltrackIntegration:
     def test_ultrack_with_real_labels(self):
         """Test ultrack with real label files (integration test)."""
         pytest.skip("Requires real label files and ultrack environment")
-    
+
     def test_zarr_script_execution_mock(self):
         """Test that the generated script can be parsed (syntax check)."""
         from napari_tmidas.processing_functions.ultrack_tracking import (
             create_ultrack_ensemble_script,
         )
-        
+
         with tempfile.TemporaryDirectory() as tmpdir:
             tmpdir_path = Path(tmpdir)
-            
+
             label_paths = [
                 str(tmpdir_path / "label1.tif"),
                 str(tmpdir_path / "label2.tif"),
             ]
             output_path = str(tmpdir_path / "output.tif")
-            
+
             # Generate script
             script = create_ultrack_ensemble_script(
                 label_paths=label_paths,
@@ -343,11 +345,11 @@ class TestUltrackIntegration:
                 max_neighbors=5,
                 max_distance=50.0,
             )
-            
+
             # Write to file and check syntax
             script_path = tmpdir_path / "test_script.py"
             script_path.write_text(script)
-            
+
             # Try to compile it (syntax check)
             try:
                 compile(script, str(script_path), 'exec')

@@ -1,5 +1,6 @@
-import napari_tmidas.processing_functions.cellpose_env_manager as cem
 import pytest
+
+import napari_tmidas.processing_functions.cellpose_env_manager as cem
 
 
 def test_version_tuple_and_comparison_helpers():

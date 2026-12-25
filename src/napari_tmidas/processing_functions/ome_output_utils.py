@@ -3,7 +3,7 @@ import json
 import os
 import time
 from contextlib import suppress
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 import tifffile
@@ -16,7 +16,7 @@ import tifffile
 STREAM_BLOCK_BYTES = 256 * 1024 * 1024
 
 
-_WRITE_IMAGE_ACCEPTS_SCALE: Optional[bool] = None
+_WRITE_IMAGE_ACCEPTS_SCALE: bool | None = None
 
 
 def _write_image_accepts_scale() -> bool:
@@ -34,7 +34,7 @@ def _write_image_accepts_scale() -> bool:
     return _WRITE_IMAGE_ACCEPTS_SCALE
 
 
-def physical_scale_kwargs(scale_transform: Optional[dict], axes: Any) -> dict:
+def physical_scale_kwargs(scale_transform: dict | None, axes: Any) -> dict:
     """
     Build the ``write_image()`` keyword that carries physical pixel size.
 
@@ -60,10 +60,10 @@ def physical_scale_kwargs(scale_transform: Optional[dict], axes: Any) -> dict:
         # Without one name per value the axes cannot be keyed reliably, and a
         # misassigned scale is worse than a dropped one.
         return legacy
-    return {"scale": dict(zip(axis_names, (float(s) for s in scales)))}
+    return {"scale": dict(zip(axis_names, (float(s) for s in scales), strict=False))}
 
 
-def axes_units_kwargs(units: Optional[dict], axes: Any) -> dict:
+def axes_units_kwargs(units: dict | None, axes: Any) -> dict:
     """
     Build the ``write_image()`` keyword that labels axes with their unit.
 
@@ -210,7 +210,7 @@ _SECONDS_PER_TIME_UNIT = {
 }
 
 
-def _seconds(value, unit) -> Optional[float]:
+def _seconds(value, unit) -> float | None:
     factor = _SECONDS_PER_TIME_UNIT.get(str(unit or "s").strip().lower())
     try:
         value = float(value)
@@ -221,7 +221,7 @@ def _seconds(value, unit) -> Optional[float]:
     return value * factor
 
 
-def extract_source_time_interval(source_path: Optional[str]) -> Optional[float]:
+def extract_source_time_interval(source_path: str | None) -> float | None:
     """
     Frame interval in seconds stored in an image file, or None.
 
@@ -279,7 +279,7 @@ def extract_source_time_interval(source_path: Optional[str]) -> Optional[float]:
     return None
 
 
-def _extract_source_physical_scale(source_path: Optional[str], axes: str) -> dict:
+def _extract_source_physical_scale(source_path: str | None, axes: str) -> dict:
     """
     Return {"X": scale, "Y": scale, "Z": scale} (only for axes present in
     `axes`) read from the source's level-0 OME metadata, or {} if
@@ -411,9 +411,9 @@ def stream_planes_to_tiff(
     planes,
     shape,
     dtype,
-    metadata: Optional[dict] = None,
+    metadata: dict | None = None,
     bigtiff: bool = False,
-    ome: Optional[bool] = True,
+    ome: bool | None = True,
 ) -> str:
     """
     Write a TIFF from an iterator of YX planes, never holding it whole.
@@ -455,7 +455,7 @@ def stream_planes_to_tiff(
 
 def write_labels_with_source_metadata(
     labels: Any,
-    source_path: Optional[str],
+    source_path: str | None,
     output_path: str,
     output_format: str,
     dim_order: str,
@@ -465,10 +465,10 @@ def write_labels_with_source_metadata(
     labels_dtype = np.uint32
 
     if output_format == "zarr":
+        import zarr
         from ome_zarr.io import parse_url
         from ome_zarr.scale import Scaler
         from ome_zarr.writer import write_image
-        import zarr
 
         # write_image() falls back to da.from_array() for anything that is not
         # already a Dask array, and that auto-chunks to ~128 MiB with no

@@ -121,7 +121,7 @@ def _get_gpu_pool(workers_per_gpu: int = 1, gpus_override: str = None):
     workers_per_gpu = max(1, int(workers_per_gpu))
     cache_key = (workers_per_gpu, gpus_override)
     with _GPU_POOL_LOCK:
-        if _GPU_POOL is None or _GPU_POOL_KEY != cache_key:
+        if _GPU_POOL is None or cache_key != _GPU_POOL_KEY:
             _GPU_IDS = _detect_gpu_ids(gpus_override)
             _GPU_POOL = queue.Queue()
             for gpu_id in _GPU_IDS:
@@ -406,7 +406,7 @@ def _zarr_axes(zarr_path: str):
 def _stage_chunks(frame_shape):
     """Chunk shape for a staged store: one timepoint, capped spatial blocks."""
     hint = _STAGE_CHUNK_HINT[-len(frame_shape) :]
-    return (1,) + tuple(min(s, c) for s, c in zip(frame_shape, hint))
+    return (1,) + tuple(min(s, c) for s, c in zip(frame_shape, hint, strict=False))
 
 
 def _create_stage_array(dest: Path, shape, dtype):

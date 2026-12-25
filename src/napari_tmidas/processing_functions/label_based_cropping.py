@@ -11,11 +11,9 @@ The pipeline supports:
 """
 
 import concurrent.futures
-import inspect
 import os
 import traceback
 from pathlib import Path
-from typing import Dict, List, Optional
 
 import numpy as np
 from tqdm import tqdm
@@ -38,7 +36,7 @@ except ImportError:
 
 def _get_label_image_filename(
     intensity_filename: str,
-    label_suffix_priority: Optional[List[str]] = None,
+    label_suffix_priority: list[str] | None = None,
 ) -> str:
     """
     Derive the label image filename from the intensity image filename.
@@ -146,7 +144,7 @@ def _expand_label_to_3d(label_2d: np.ndarray, z_size: int) -> np.ndarray:
 
 
 def _expand_label_to_time(
-    label_2d: np.ndarray, t_size: int, z_size: Optional[int] = None
+    label_2d: np.ndarray, t_size: int, z_size: int | None = None
 ) -> np.ndarray:
     """
     Expand a 2D label to time series, optionally with z-dimension.
@@ -217,7 +215,7 @@ def _crop_image_with_label(
     return cropped
 
 
-def _infer_axes(image: np.ndarray, metadata: Optional[dict] = None) -> str:
+def _infer_axes(image: np.ndarray, metadata: dict | None = None) -> str:
     """
     Infer axis order from image shape and metadata.
 
@@ -285,7 +283,7 @@ def label_based_cropping(
     expand_z: bool = False,
     expand_time: bool = False,
     output_format: str = "same",
-    metadata: Optional[dict] = None,
+    metadata: dict | None = None,
 ) -> np.ndarray:
     """
     Crop and mask an image based on a label image.
@@ -421,13 +419,13 @@ def batch_label_based_cropping(
     input_folder: str,
     output_folder: str,
     auto_detect_labels: bool = True,
-    label_suffix_priority: Optional[List[str]] = None,
+    label_suffix_priority: list[str] | None = None,
     expand_z: bool = True,
     expand_time: bool = False,
     output_format: str = "same",
     num_workers: int = max(1, (os.cpu_count() or 4) // 4),
     verbose: bool = True,
-) -> Dict[str, List[str]]:
+) -> dict[str, list[str]]:
     """
     Batch process images with label-based cropping.
 

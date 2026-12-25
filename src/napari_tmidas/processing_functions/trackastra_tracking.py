@@ -16,12 +16,10 @@ import threading
 from pathlib import Path
 
 import numpy as np
-from skimage.io import imread
 
 # Add the registry import
 from napari_tmidas._env_manager import BaseEnvironmentManager, pip_command
 from napari_tmidas._registry import BatchProcessingRegistry
-
 
 _SUPPORTED_IMAGE_SUFFIXES = (".tif", ".tiff", ".zarr")
 
@@ -97,7 +95,7 @@ def _get_gpu_pool(workers_per_gpu: int = 1, gpus_override: str = None):
     workers_per_gpu = max(1, int(workers_per_gpu))
     cache_key = (workers_per_gpu, gpus_override)
     with _GPU_POOL_LOCK:
-        if _GPU_POOL is None or _GPU_POOL_KEY != cache_key:
+        if _GPU_POOL is None or cache_key != _GPU_POOL_KEY:
             _GPU_IDS = _detect_gpu_ids(gpus_override)
             _GPU_POOL = queue.Queue()
             for gpu_id in _GPU_IDS:
@@ -1053,7 +1051,7 @@ def trackastra_tracking(
     # Save the mask data
     # For label images, use the original path as mask_path
     basename = os.path.basename(img_path)
-    
+
     # Check if this matches the configured label pattern
     if label_pattern in basename:
         mask_path = img_path

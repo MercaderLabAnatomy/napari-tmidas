@@ -18,7 +18,6 @@ start after the first frame.
 import os
 import threading
 from pathlib import Path
-from typing import Dict, Optional
 
 import numpy as np
 
@@ -64,7 +63,7 @@ def _resolve_layout(shape: tuple, dim_order: str = "Auto") -> bool:
     )
 
 
-def _plane_objects(plane: np.ndarray, z: Optional[int]):
+def _plane_objects(plane: np.ndarray, z: int | None):
     """Label id, voxel count and coordinate sums of every object in a plane."""
     flat = plane.ravel()
     nonzero = np.flatnonzero(flat)
@@ -135,7 +134,7 @@ def tracks_from_labels(source, dim_order: str = "Auto"):
             ids, voxels, sums = _reduce(parts)
             columns["track_id"].append(ids.astype(np.int64))
             columns["t"].append(np.full(ids.size, t, dtype=np.int64))
-            for name, total in zip("zyx", sums):
+            for name, total in zip("zyx", sums, strict=False):
                 if total is not None:
                     columns[name].append(total / voxels)
             columns["voxels"].append(voxels.astype(np.int64))
@@ -174,8 +173,8 @@ def track_statistics(
     table,
     n_frames: int,
     min_track_length: int = 3,
-    lineage: Optional[Dict[int, int]] = None,
-) -> Dict:
+    lineage: dict[int, int] | None = None,
+) -> dict:
     """
     Summary numbers that show whether a tracking run went wrong.
 
@@ -239,7 +238,7 @@ def lineage_csv_path(label_path: str) -> str:
     return os.path.join(folder, os.path.splitext(name)[0] + LINEAGE_CSV_SUFFIX)
 
 
-def ctc_res_track_to_lineage(res_track_txt: str, label_path: str) -> Optional[str]:
+def ctc_res_track_to_lineage(res_track_txt: str, label_path: str) -> str | None:
     """
     Save a CTC ``res_track.txt`` (``L B E P`` per line) as the lineage CSV of
     ``label_path``. Returns the path written, or None if there was nothing to
@@ -257,7 +256,7 @@ def ctc_res_track_to_lineage(res_track_txt: str, label_path: str) -> Optional[st
         return None
 
 
-def read_lineage(label_path: str) -> Optional[Dict[int, int]]:
+def read_lineage(label_path: str) -> dict[int, int] | None:
     """
     ``{daughter track id: parent track id}`` for a tracked label file, or
     None when no lineage was saved for it (as opposed to {}: lineage known,
@@ -277,7 +276,7 @@ def read_lineage(label_path: str) -> Optional[Dict[int, int]]:
     links = links[links.parent_track_id > 0]
     return {
         int(child): int(parent)
-        for child, parent in zip(links.track_id, links.parent_track_id)
+        for child, parent in zip(links.track_id, links.parent_track_id, strict=False)
     }
 
 
@@ -293,7 +292,7 @@ def is_tracked_output(filepath: str) -> bool:
     return any(marker in name for marker in TRACKED_NAME_MARKERS)
 
 
-def _ultrack_tracks_csv(filepath: str) -> Optional[str]:
+def _ultrack_tracks_csv(filepath: str) -> str | None:
     """The tracks table Ultrack writes next to its `_ultrack.tif`."""
     path = str(filepath)
     if not path.endswith("_ultrack.tif"):
@@ -302,7 +301,7 @@ def _ultrack_tracks_csv(filepath: str) -> Optional[str]:
     return candidate if os.path.exists(candidate) else None
 
 
-def _label_tracks_csv(filepath: str) -> Optional[str]:
+def _label_tracks_csv(filepath: str) -> str | None:
     """A table Track Statistics wrote for this file: next to it or one level down."""
     folder, name = os.path.split(str(filepath).rstrip("/"))
     filename = os.path.splitext(name)[0] + TRACKS_CSV_SUFFIX
@@ -359,7 +358,7 @@ def load_tracks_for_labels(filepath: str, labels_ndim: int):
     return data, graph, source
 
 
-def _upsert_stats_row(csv_path: str, row: Dict) -> None:
+def _upsert_stats_row(csv_path: str, row: dict) -> None:
     """Write ``row`` into the stats CSV, replacing an older row for its file."""
     with _STATS_LOCK:
         if os.path.exists(csv_path):

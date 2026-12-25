@@ -1,8 +1,9 @@
 """Test multichannel processing with channel selection"""
+import json
+
 import numpy as np
 import pytest
 import tifffile
-import json
 
 from napari_tmidas._file_selector import (
     detect_channels_for_file,

@@ -11,16 +11,16 @@ for cellular segmentation without requiring diameter parameter.
 
 Note: This requires the cellpose library to be installed.
 """
+import glob
+import hashlib
+import json
 import os
+import re
 import shutil
 import time
-import glob
-import re
 from contextlib import suppress
 from tempfile import NamedTemporaryFile
 from typing import Union
-import json
-import hashlib
 
 import numpy as np
 import tifffile
@@ -53,7 +53,6 @@ from napari_tmidas.processing_functions.ome_output_utils import (
     _extract_source_physical_scale,
     write_labels_with_source_metadata,
 )
-
 
 SUPPORTED_CELLPOSE_MODELS = [
     "cpsam_v2",

@@ -9,7 +9,8 @@ widget uses, and records itself in the log with ``extra.replayed_from``.
 from __future__ import annotations
 
 import os
-from typing import Any, Callable, Dict, List, Optional
+from collections.abc import Callable
+from typing import Any
 
 from napari_tmidas import _workflow_log as wl
 
@@ -19,7 +20,7 @@ BATCH_WIDGET = "batch_processing"
 # ---------------------------------------------------------------------------
 # Finding and reading logs
 # ---------------------------------------------------------------------------
-def find_logs(root: str) -> List[str]:
+def find_logs(root: str) -> list[str]:
     """Every workflow log below ``root``, for workspaces with several."""
     found = []
     for folder, dirs, files in os.walk(root):
@@ -30,7 +31,7 @@ def find_logs(root: str) -> List[str]:
     return found
 
 
-def log_paths(path_or_folder: str) -> List[str]:
+def log_paths(path_or_folder: str) -> list[str]:
     """
     The log file(s) ``path_or_folder`` refers to: the file itself, the log
     a run in that folder would append to (it or an ancestor's), or else
@@ -53,7 +54,7 @@ def log_paths(path_or_folder: str) -> List[str]:
     return find_logs(path)
 
 
-def load_runs(path_or_folder: str) -> List[Dict[str, Any]]:
+def load_runs(path_or_folder: str) -> list[dict[str, Any]]:
     """
     One merged record per run (``run_started`` updated with its
     ``run_finished``) and per event, oldest first. A run that never
@@ -68,7 +69,7 @@ def load_runs(path_or_folder: str) -> List[Dict[str, Any]]:
     return runs
 
 
-def find_run(runs: List[Dict[str, Any]], run_id: str) -> Dict[str, Any]:
+def find_run(runs: list[dict[str, Any]], run_id: str) -> dict[str, Any]:
     """The run whose id is, or uniquely starts with, ``run_id``."""
     matches = [r for r in runs if str(r.get("run_id", "")).startswith(run_id)]
     exact = [r for r in matches if r.get("run_id") == run_id]
@@ -96,7 +97,7 @@ REPLAYERS = {
 }
 
 
-def is_replayable(run: Dict[str, Any]) -> bool:
+def is_replayable(run: dict[str, Any]) -> bool:
     return (
         run.get("record") != "event"
         and bool(run.get("replayable", False))
@@ -104,7 +105,7 @@ def is_replayable(run: Dict[str, Any]) -> bool:
     )
 
 
-def replay_run(run: Dict[str, Any], **kwargs) -> Dict[str, Any]:
+def replay_run(run: dict[str, Any], **kwargs) -> dict[str, Any]:
     """Repeat ``run`` with the replayer of the widget that recorded it."""
     target = REPLAYERS.get(run.get("widget"))
     if target is None or not run.get("replayable", False):
@@ -121,10 +122,10 @@ def replay_run(run: Dict[str, Any], **kwargs) -> Dict[str, Any]:
 # Resolving a recorded run against the current installation and disk
 # ---------------------------------------------------------------------------
 def resolve_params(
-    recorded: Dict[str, Any],
-    parameters: Dict[str, Dict[str, Any]],
+    recorded: dict[str, Any],
+    parameters: dict[str, dict[str, Any]],
     on_progress: Callable[[str], None] = print,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Check recorded parameter values against the function's current
     parameters: unknown names are dropped with a warning, missing ones take
@@ -133,7 +134,7 @@ def resolve_params(
     """
     from napari_tmidas._file_selector import convert_parameter_value
 
-    params: Dict[str, Any] = {}
+    params: dict[str, Any] = {}
     for name, value in (recorded or {}).items():
         if name == "dimension_order":
             # Set by the widget's Dimension Order selector, not a parameter.
@@ -162,10 +163,10 @@ def resolve_params(
 
 
 def resolve_files(
-    run: Dict[str, Any],
+    run: dict[str, Any],
     input_folder: str,
     on_progress: Callable[[str], None] = print,
-) -> List[str]:
+) -> list[str]:
     """
     The recorded input files that still exist under ``input_folder``. When
     none do, the folder is scanned with the recorded suffix instead.
@@ -218,13 +219,13 @@ def resolve_output_folder(run, input_folder, output_folder):
 # Replay
 # ---------------------------------------------------------------------------
 def replay_batch_run(
-    run: Dict[str, Any],
+    run: dict[str, Any],
     *,
-    input_folder: Optional[str] = None,
-    output_folder: Optional[str] = None,
+    input_folder: str | None = None,
+    output_folder: str | None = None,
     dry_run: bool = False,
     on_progress: Callable[[str], None] = print,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Run a recorded batch-processing run again.
 
@@ -307,8 +308,8 @@ def replay_batch_run(
     )
     worker.thread_count = threads
 
-    results: List[Dict[str, Any]] = []
-    errors: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
 
     def on_result(result):
         results.append(result)

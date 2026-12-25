@@ -4,7 +4,6 @@ Processing functions for filtering labels based on intensity using k-medoids clu
 """
 import inspect
 from pathlib import Path
-from typing import Dict
 
 import numpy as np
 from skimage import measure
@@ -149,7 +148,7 @@ def _calculate_label_mean_intensities(
     label_image: np.ndarray,
     intensity_image: np.ndarray,
     spatial_ndim: int = None,
-) -> Dict[int, float]:
+) -> dict[int, float]:
     """
     Calculate mean intensity for each label.
 
@@ -208,7 +207,7 @@ def _calculate_label_mean_intensities(
     means = sums[present] / counts[present]
 
     return {
-        int(label_id): float(mean) for label_id, mean in zip(present, means)
+        int(label_id): float(mean) for label_id, mean in zip(present, means, strict=False)
     }
 
 
@@ -566,7 +565,7 @@ def _locate_channel_axis(label_shape: tuple, intensity_shape: tuple):
 
 def _filter_labels_by_threshold(
     label_image: np.ndarray,
-    label_intensities: Dict[int, float],
+    label_intensities: dict[int, float],
     threshold: float,
     out_dtype: np.dtype = None,
     spatial_ndim: int = None,
@@ -807,7 +806,7 @@ def _stream_filter_labels_by_intensity(
         present = present[present > 0]
         label_intensities = {
             int(lab): float(s / c)
-            for lab, s, c in zip(present, sums[present], counts[present])
+            for lab, s, c in zip(present, sums[present], counts[present], strict=False)
         }
         print(f"📋 Found {len(label_intensities)} labels across the stack")
 

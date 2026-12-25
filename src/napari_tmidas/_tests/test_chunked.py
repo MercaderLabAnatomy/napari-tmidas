@@ -424,7 +424,7 @@ class TestWholeStackRemaps:
         for label in range(1, 7):
             starts = [int(rng.integers(0, s - 2)) for s in shape]
             sizes = [int(rng.integers(1, max(2, s // 2))) for s in shape]
-            index = tuple(slice(a, a + b) for a, b in zip(starts, sizes))
+            index = tuple(slice(a, a + b) for a, b in zip(starts, sizes, strict=False))
             labels[index] = label
         return labels
 
@@ -865,7 +865,7 @@ class TestPairedFileFunctions:
                 slice(a, a + max(1, s // 3))
                 for a, s in zip(
                     (int(rng.integers(0, max(1, s - s // 3))) for s in shape),
-                    shape,
+                    shape, strict=False,
                 )
             )
             labels[index] = label

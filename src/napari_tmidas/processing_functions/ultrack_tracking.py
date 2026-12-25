@@ -14,7 +14,6 @@ handle segmentation uncertainty by evaluating multiple candidate segmentations.
 import inspect
 import os
 from pathlib import Path
-from typing import List, Optional
 
 import numpy as np
 from skimage.io import imread
@@ -31,7 +30,7 @@ from napari_tmidas.processing_functions.ultrack_env_manager import (
 )
 
 
-def _resolve_gurobi_license(gurobi_license: str = "") -> Optional[str]:
+def _resolve_gurobi_license(gurobi_license: str = "") -> str | None:
     """Resolve which Gurobi license file the ilp solver should use.
 
     Ultrack's linking step solves an ILP that can be handled by Gurobi. An
@@ -70,9 +69,9 @@ def _resolve_gurobi_license(gurobi_license: str = "") -> Optional[str]:
 
 
 def create_ultrack_ensemble_script(
-    label_paths: List[str],
+    label_paths: list[str],
     output_path: str,
-    gurobi_license: Optional[str] = None,
+    gurobi_license: str | None = None,
     min_area: int = 200,
     max_neighbors: int = 5,
     max_distance: float = 40.0,
@@ -80,7 +79,7 @@ def create_ultrack_ensemble_script(
     disappear_weight: float = -2.0,
     division_weight: float = -0.01,
     enable_gpu: bool = True,
-    window_size: Optional[int] = None,
+    window_size: int | None = None,
     solution_gap: float = 0.001,
 ) -> str:
     """
@@ -121,7 +120,7 @@ def create_ultrack_ensemble_script(
     """
     # Format label_paths list as Python code
     label_paths_str = "[\n" + ",\n".join([f"        '{path}'" for path in label_paths]) + "\n    ]"
-    
+
     # Generate GPU enable/disable code and import appropriate labels_to_contours
     if enable_gpu:
         gpu_setup_code = """
@@ -143,7 +142,7 @@ print("  ✓ Better compatibility across GPU architectures")
 print("  ✓ Same output as CuPy-based version")
 print("=" * 80)
 """
-        
+
         # Use PyTorch-based labels_to_contours
         labels_to_contours_import = """
 # Import PyTorch-based labels_to_contours (GPU-accelerated, CuPy-free)
@@ -160,57 +159,57 @@ def _find_boundaries_torch(labels_tensor, mode="outer"):
     elif labels_tensor.dtype not in [torch.int32, torch.int64]:
         labels_tensor = labels_tensor.long()
     foreground = labels_tensor > 0
-    
+
     if labels_tensor.ndim == 2:
         # 2D case
-        padded = F.pad(labels_tensor.unsqueeze(0).unsqueeze(0).float(), 
+        padded = F.pad(labels_tensor.unsqueeze(0).unsqueeze(0).float(),
                       (1, 1, 1, 1), mode='constant', value=0)
         boundary = torch.zeros_like(labels_tensor, dtype=torch.bool)
         center_val = labels_tensor
-        
+
         for dy in [-1, 0, 1]:
             for dx in [-1, 0, 1]:
                 if dy == 0 and dx == 0:
                     continue
                 shifted = padded[0, 0, 1+dy:labels_tensor.shape[0]+1+dy, 1+dx:labels_tensor.shape[1]+1+dx]
                 boundary |= ((shifted.long() != center_val) & (center_val > 0))
-    
+
     elif labels_tensor.ndim == 3:
         # 3D case
         padded = F.pad(labels_tensor.unsqueeze(0).unsqueeze(0).float(),
                       (1, 1, 1, 1, 1, 1), mode='constant', value=0)
         boundary = torch.zeros_like(labels_tensor, dtype=torch.bool)
         center_val = labels_tensor
-        
+
         for dz in [-1, 0, 1]:
             for dy in [-1, 0, 1]:
                 for dx in [-1, 0, 1]:
                     if dz == 0 and dy == 0 and dx == 0:
                         continue
-                    shifted = padded[0, 0, 
+                    shifted = padded[0, 0,
                                    1+dz:labels_tensor.shape[0]+1+dz,
                                    1+dy:labels_tensor.shape[1]+1+dy,
                                    1+dx:labels_tensor.shape[2]+1+dx]
                     boundary |= ((shifted.long() != center_val) & (center_val > 0))
-    
+
     return boundary
 
 def _gaussian_filter_torch(input_tensor, sigma):
     \"\"\"Apply Gaussian filter using PyTorch separable convolution.\"\"\"
     if sigma <= 0:
         return input_tensor
-    
+
     kernel_size = max(3, int(4 * sigma + 1))
     if kernel_size % 2 == 0:
         kernel_size += 1
-    
+
     x = torch.arange(kernel_size, dtype=input_tensor.dtype, device=input_tensor.device)
     x = x - kernel_size // 2
     gauss_1d = torch.exp(-x**2 / (2 * sigma**2))
     gauss_1d = gauss_1d / gauss_1d.sum()
-    
+
     result = input_tensor
-    
+
     if input_tensor.ndim == 2:
         result = result.unsqueeze(0).unsqueeze(0)
         kernel = gauss_1d.view(1, 1, 1, -1)
@@ -232,25 +231,25 @@ def _gaussian_filter_torch(input_tensor, sigma):
         result = F.pad(result, (kernel_size // 2, kernel_size // 2, 0, 0, 0, 0), mode='replicate')
         result = F.conv3d(result, kernel)
         result = result.squeeze(0).squeeze(0)
-    
+
     return result
 
 def labels_to_contours_torch(labels_list, sigma, foreground_path, edges_path, device='cuda'):
     \"\"\"PyTorch-based labels_to_contours implementation.\"\"\"
     import numpy as np
     from tqdm import tqdm
-    
+
     shape = labels_list[0].shape
     print("GPU processing with PyTorch")
-    
+
     # Create zarr output arrays
     foreground = zarr.open(foreground_path, mode='w', shape=shape, dtype=bool, chunks=(1,) + shape[1:])
     contours = zarr.open(edges_path, mode='w', shape=shape, dtype=np.float32, chunks=(1,) + shape[1:])
-    
+
     for t in tqdm(range(shape[0]), desc="GPU-accelerated contour detection"):
         foreground_frame = torch.zeros(shape[1:], dtype=torch.bool, device=device)
         contours_frame = torch.zeros(shape[1:], dtype=torch.float32, device=device)
-        
+
         for lb in labels_list:
             lb_frame = torch.from_numpy(np.asarray(lb[t])).to(device)
             # Convert uint dtypes to signed int for CUDA compatibility
@@ -260,21 +259,21 @@ def labels_to_contours_torch(labels_list, sigma, foreground_path, edges_path, de
             foreground_frame |= (lb_frame > 0)
             boundaries = _find_boundaries_torch(lb_frame, mode="outer")
             contours_frame += boundaries.float()
-        
+
         contours_frame /= len(labels_list)
-        
+
         if sigma is not None and sigma > 0:
             contours_frame = _gaussian_filter_torch(contours_frame, sigma)
             max_val = contours_frame.max()
             if max_val > 0:
                 contours_frame = contours_frame / max_val
-        
+
         foreground[t] = foreground_frame.cpu().numpy()
         contours[t] = contours_frame.cpu().numpy()
-    
+
     return foreground, contours
 """
-        
+
         gpu_verification_code = """
 # Test GPU compatibility before processing
 gpu_available = False
@@ -286,7 +285,7 @@ if torch.cuda.is_available():
     props = torch.cuda.get_device_properties(0)
     print(f"  Compute: sm_{props.major}{props.minor}")
     print(f"  VRAM: {props.total_memory / 1024**3:.1f} GB")
-    
+
     # Critical: Test actual GPU kernel execution
     # Blackwell sm_120 will fail here with PyTorch stable
     try:
@@ -296,7 +295,7 @@ if torch.cuda.is_available():
             test = torch.ones((100, 100), device='cuda')
             _ = test.sum()
             torch.cuda.synchronize()
-        
+
         print("✓ GPU kernel test PASSED - using GPU acceleration")
         gpu_available = True
         device = 'cuda'
@@ -316,11 +315,11 @@ else:
 
 print(f"\\nProcessing device: {device.upper()}")
 """
-        
+
         labels_to_contours_call = """
     # Use PyTorch-based labels_to_contours (GPU if available and compatible)
     print("\\nConverting labels to contours...")
-    
+
     detection, contours = labels_to_contours_torch(
         label_images,
         sigma=5.0,
@@ -329,7 +328,7 @@ print(f"\\nProcessing device: {device.upper()}")
         device=device,  # Already set by GPU verification above
     )
 """
-    
+
     else:
         gpu_setup_code = """
 # CRITICAL: Disable GPU/CUDA before ANY imports
@@ -355,43 +354,43 @@ from tqdm import tqdm
 def labels_to_contours_cpu(labels_list, sigma, foreground_path, edges_path):
     \"\"\"Standalone CPU-based labels_to_contours using NumPy/scipy.\"\"\"
     import numpy as np
-    
+
     shape = labels_list[0].shape
     print("CPU processing with NumPy/scipy")
-    
+
     # Create zarr output arrays
     foreground = zarr.open(foreground_path, mode='w', shape=shape, dtype=bool, chunks=(1,) + shape[1:])
     contours = zarr.open(edges_path, mode='w', shape=shape, dtype=np.float32, chunks=(1,) + shape[1:])
-    
+
     for t in tqdm(range(shape[0]), desc="Converting labels to contours (CPU)"):
         foreground_frame = np.zeros(shape[1:], dtype=bool)
         contours_frame = np.zeros(shape[1:], dtype=np.float32)
-        
+
         for lb in labels_list:
             lb_frame = np.asarray(lb[t])
             foreground_frame |= (lb_frame > 0)
             boundaries = segm.find_boundaries(lb_frame, mode="outer")
             contours_frame += boundaries.astype(np.float32)
-        
+
         contours_frame /= len(labels_list)
-        
+
         if sigma is not None and sigma > 0:
             contours_frame = ndi.gaussian_filter(contours_frame, sigma)
             max_val = contours_frame.max()
             if max_val > 0:
                 contours_frame = contours_frame / max_val
-        
+
         foreground[t] = foreground_frame
         contours[t] = contours_frame
-    
+
     return foreground, contours
 """
-        
+
         gpu_verification_code = """
 print("✓ CPU-only mode active (NumPy/scipy standalone)")
 print("  Using custom implementation to avoid CuPy")
 """
-        
+
         labels_to_contours_call = """
     # Use standalone CPU-based labels_to_contours (NumPy/scipy)
     # This avoids ultrack's import_module which may try to use CuPy
@@ -403,7 +402,7 @@ print("  Using custom implementation to avoid CuPy")
         edges_path=edges_path,
     )
 """
-    
+
     script_content = f"""
 {gpu_setup_code}
 
@@ -487,21 +486,21 @@ try:
     # Load label images and convert to zarr arrays (disk-backed)
     label_images = []
     reference_shape = None
-    
+
     for i, path in enumerate(label_paths):
         if not Path(path).exists():
             print(f"Warning: Label file not found: {{path}}")
             continue
-        
+
         print(f"Loading {{path}}...")
-        
+
         # Load TIFF into memory (temporary)
         labels_data = imread(path)
         shape = labels_data.shape
         dtype = labels_data.dtype
-        
+
         print(f"  Shape: {{shape}}, dtype: {{dtype}}")
-        
+
         # Validate dimensions
         if reference_shape is None:
             reference_shape = shape
@@ -509,7 +508,7 @@ try:
             raise ValueError(
                 f"Label image {{i}} has shape {{shape}}, expected {{reference_shape}}"
             )
-        
+
         # Create zarr array on disk and save data
         zarr_path = Path(temp_dir) / f'labels_{{i}}.zarr'
         z_array = zarr.open(
@@ -519,16 +518,16 @@ try:
             dtype=dtype,
             chunks=(1,) + shape[1:],  # Chunk by time
         )
-        
+
         # Write data to zarr (transfers from RAM to disk)
         z_array[:] = labels_data
         del labels_data  # Free RAM immediately after writing
-        
+
         print(\"  \u2713 Converted to zarr array (disk-backed)\")
-        
+
         # Store the zarr array reference
         label_images.append(z_array)
-    
+
     if len(label_images) == 0:
         raise ValueError("No valid label images found!")
 
@@ -557,7 +556,7 @@ try:
     ultrack_db_dir = output_dir / 'ultrack_data'
     ultrack_db_dir.mkdir(exist_ok=True)
     print(f"ultrack database directory: {{ultrack_db_dir}}")
-    
+
     config = MainConfig()
     config.data_config.working_dir = str(ultrack_db_dir)
 
@@ -610,14 +609,14 @@ try:
     # Label images are sparse (mostly zeros), so memory footprint is small even for large TZYX
     print(f"Exporting tracked labels to TIFF...")
     print(f"  Shape: {{tracking_labels.shape}}, dtype: {{tracking_labels.dtype}}")
-    
+
     # Load full array from zarr (sparse labels compress well, minimal RAM)
     tracked_array = np.asarray(tracking_labels).astype(np.uint32)
     print(f"  Loaded {{tracked_array.nbytes / (1024**3):.2f}} GB from zarr")
-    
+
     # Write using simple imwrite (same approach as trackastra)
     imwrite('{output_path}', tracked_array, compression='zlib')
-    
+
     print(f'✓ Saved tracked masks to: {output_path}')
     print(f'\u2713 Tracked {{len(tracks_df["track_id"].unique())}} cells across {{tracking_labels.shape[0]}} timepoints')
 
@@ -634,23 +633,23 @@ finally:
 def _verify_and_fix_ultrack_env(env_name: str = "ultrack") -> bool:
     """
     Verify critical packages are installed in ultrack environment and install if missing.
-    
+
     This function checks for packages that may be missing in older ultrack environments
     and installs them if needed. This ensures backward compatibility when new dependencies
     are added.
-    
+
     Parameters
     ----------
     env_name : str
         Name of the environment (default: "ultrack")
-    
+
     Returns
     -------
     bool
         True if all packages are available, False on critical error
     """
     import subprocess
-    
+
     # Critical packages required by generated scripts
     critical_packages = {
         "numpy": "numpy",       # Core scientific computing
@@ -662,19 +661,19 @@ def _verify_and_fix_ultrack_env(env_name: str = "ultrack") -> bool:
         "torch": "torch",       # Required for GPU-accelerated labels_to_contours
         "tifffile": "tifffile", # Required for TIFF I/O
     }
-    
+
     missing_packages = []
     for pkg_name, pkg_spec in critical_packages.items():
         if not is_package_installed(pkg_name, env_name):
             missing_packages.append((pkg_name, pkg_spec))
-    
+
     if not missing_packages:
         return True
-    
+
     # Install missing packages
     print(f"⚠ Found {len(missing_packages)} missing package(s) in '{env_name}' environment")
     print("Installing missing packages...")
-    
+
     env_python = get_env_python(env_name)
     try:
         # Install each missing package
@@ -692,13 +691,13 @@ def _verify_and_fix_ultrack_env(env_name: str = "ultrack") -> bool:
                 return False
             else:
                 print(f"  ✓ Installed {pkg_name}")
-        
-        print(f"✓ All missing packages installed successfully")
+
+        print("✓ All missing packages installed successfully")
         return True
-        
+
     except Exception as e:
         print(f"✗ Error installing packages: {e}")
-        print(f"Please manually install missing packages:")
+        print("Please manually install missing packages:")
         for pkg_name, pkg_spec in missing_packages:
             print(f"  {env_python} -m pip install {pkg_spec}")
         return False
@@ -812,18 +811,18 @@ def ultrack_ensemble_tracking(
     The segmentation ensemble approach allows ultrack to evaluate multiple candidate
     segmentations from different methods (e.g., Cellpose, ConvPaint) and select
     the most consistent tracking solution.
-    
-    **OUT-OF-MEMORY PROCESSING**: 
+
+    **OUT-OF-MEMORY PROCESSING**:
     - Uses zarr arrays stored on disk to minimize RAM usage
     - Processes data in chunks to avoid loading entire images into memory
     - Can handle very large files (>10GB each) with modest RAM requirements
-    
+
     **PROCESSING MODE**:
     - Default: CPU-only mode (standalone NumPy/scipy) for maximum compatibility
     - Optional: GPU mode (enable_gpu=True) uses PyTorch for CUDA acceleration
     - CPU mode uses custom implementation (bypasses ultrack's CuPy dependencies)
     - GPU mode requires PyTorch (installed automatically in ultrack environment):
-      * Blackwell (sm_120): PyTorch 2.5+ 
+      * Blackwell (sm_120): PyTorch 2.5+
       * Ada/Hopper (sm_89/90): PyTorch 2.0+
       * Older GPUs: PyTorch 1.7+
     - Performance: CPU uses cores + disk I/O; GPU uses VRAM + compute units
@@ -880,7 +879,7 @@ def ultrack_ensemble_tracking(
         if not create_ultrack_env():
             print("Failed to create ultrack environment. Returning unchanged.")
             return image
-    
+
     # Verify and fix ultrack environment (check for missing packages)
     print("Verifying ultrack environment packages...")
     if not _verify_and_fix_ultrack_env():
@@ -924,7 +923,7 @@ def ultrack_ensemble_tracking(
     # When ensemble has _cp_labels.tif and _convpaint_labels.tif, only process _cp_labels.tif
     first_suffix = suffix_list[0]
     first_suffix_stem = first_suffix.replace(".tif", "").replace(".tiff", "")
-    
+
     input_filename = Path(img_path).name
     if not input_filename.endswith(first_suffix):
         print(f"Skipping: This file doesn't match the first suffix '{first_suffix}'")
@@ -938,7 +937,7 @@ def ultrack_ensemble_tracking(
     # Find all label files
     base_dir = Path(img_path).parent
     base_name = Path(img_path).stem
-    
+
     # Remove common suffixes from base_name to find the root name
     for suffix in suffix_list:
         suffix_stem = suffix.replace(".tif", "").replace(".tiff", "")
@@ -950,7 +949,7 @@ def ultrack_ensemble_tracking(
     for suffix in suffix_list:
         # Construct label path
         label_path = base_dir / f"{base_name}{suffix}"
-        
+
         if label_path.exists():
             label_paths.append(str(label_path))
             print(f"  ✓ Found: {label_path}")

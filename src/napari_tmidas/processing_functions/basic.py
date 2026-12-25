@@ -3,15 +3,14 @@
 Basic image processing functions
 """
 import concurrent.futures
-import json
 import inspect
+import json
 import os
 import shutil
 import threading
 import traceback
 import warnings
 from pathlib import Path
-from typing import Dict, List, Optional
 
 import numpy as np
 
@@ -241,8 +240,8 @@ def get_timepoint_count(image_path):
 
 
 def sort_files_by_timepoints(
-    file_list: List[str], output_folder: str
-) -> Dict[int, List[str]]:
+    file_list: list[str], output_folder: str
+) -> dict[int, list[str]]:
     """
     Sort a list of image files into timepoint subfolders.
 
@@ -742,7 +741,7 @@ def intersect_label_images(
     image: np.ndarray,
     primary_suffix: str = "_a.tif",
     secondary_suffix: str = "_b.tif",
-    _source_filepath: Optional[str] = None,
+    _source_filepath: str | None = None,
 ) -> np.ndarray:
     """Return the intersection of two paired label images.
 
@@ -1203,7 +1202,7 @@ def split_channels(
     time_steps: int = 0,
     output_format: str = "python",
     sort_by_timepoints: bool = False,
-    _source_filepath: Optional[str] = None,
+    _source_filepath: str | None = None,
 ) -> np.ndarray:
     """
     Split the image into separate channels based on the specified number of channels.
@@ -1473,8 +1472,6 @@ def merge_channels(
     is returned as a numpy ndarray (legacy / test path).
     """
     import re
-    import shutil
-    import tempfile
 
     # ------------------------------------------------------------------
     # 1. Resolve the current file path
@@ -1947,7 +1944,7 @@ def split_tzyx_stack(
     preserve_scale: bool = True,
     use_compression: bool = True,
     num_workers: int = 1,
-    _source_filepath: Optional[str] = None,
+    _source_filepath: str | None = None,
 ) -> np.ndarray:
     """
     Split a 4D TZYX stack into separate 3D ZYX TIF files using parallel processing.

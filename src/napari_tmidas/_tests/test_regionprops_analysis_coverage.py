@@ -1116,7 +1116,7 @@ class TestExtractRegionpropsSummaryFolder:
             zip(
                 (int(t) for t in df["T"]),
                 (int(c) for c in df["label_count"]),
-                (int(v) for v in df["size_sum"]),
+                (int(v) for v in df["size_sum"]), strict=False,
             )
         )
         assert rows == [(0, 1, 20), (1, 2, 30)]

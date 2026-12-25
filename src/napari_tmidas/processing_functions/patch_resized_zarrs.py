@@ -11,12 +11,14 @@ If source_dir is omitted it is inferred by removing the last path component
 from resized_dir (i.e. the parent of the resized folder).
 """
 
-import sys
-import os
-import json
 import glob
+import json
+import os
+import sys
+
 import numpy as np
 import zarr
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 def _axes_name_indices(axes):
@@ -61,7 +63,7 @@ def patch_zarr(resized_path, source_path):
     dst_datasets = dst_ms.get("datasets", [])
 
     if not dst_datasets:
-        print(f"  SKIP: no datasets in resized .zattrs")
+        print("  SKIP: no datasets in resized .zattrs")
         return
 
     # ── Fix coordinate transforms ──────────────────────────────────────────────
@@ -107,7 +109,7 @@ def patch_zarr(resized_path, source_path):
 
         print(f"  Coordinate transforms updated: level-0 Y/X = {new_y_scale:.4f}")
     else:
-        print(f"  WARNING: no source scale found, skipping coord transform fix")
+        print("  WARNING: no source scale found, skipping coord transform fix")
 
     # ── Build omero window metadata ────────────────────────────────────────────
     try:
@@ -178,7 +180,7 @@ def patch_zarr(resized_path, source_path):
 
     # ── Write updated .zattrs ─────────────────────────────────────────────────
     json.dump(dst_attrs, open(dst_attrs_path, "w"), indent=2)
-    print(f"  .zattrs written ✓")
+    print("  .zattrs written ✓")
 
 
 def main():

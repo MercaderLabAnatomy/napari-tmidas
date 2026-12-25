@@ -132,7 +132,7 @@ def _apply_value_map(block, mapping=None):
 def _apply_value_map_inplace(arr, mapping):
     """In-place variant of :func:`_apply_value_map` (simultaneous semantics)."""
     masks = [(arr == k) for k in mapping]
-    for mask, v in zip(masks, mapping.values()):
+    for mask, v in zip(masks, mapping.values(), strict=False):
         arr[mask] = v
 
 
@@ -208,7 +208,7 @@ class _DaskFancyIndexWrapper:
             sliced = sliced.compute()
         sliced = np.ascontiguousarray(sliced)
         if entry is not None:  # replay sparse edits in order
-            for coords, vals in zip(entry[1], entry[2]):
+            for coords, vals in zip(entry[1], entry[2], strict=False):
                 sliced[coords] = vals
         while len(self._cache) >= self._CACHE_MAX_SLICES:
             self._cache.popitem(last=False)  # evict LRU
@@ -526,7 +526,7 @@ def _bbox_union(a, b):
     if b is None:
         return a
     return tuple(
-        slice(min(x.start, y.start), max(x.stop, y.stop)) for x, y in zip(a, b)
+        slice(min(x.start, y.start), max(x.stop, y.stop)) for x, y in zip(a, b, strict=False)
     )
 
 
@@ -1180,7 +1180,7 @@ def _resample_nearest(arr: np.ndarray, shape: tuple) -> np.ndarray:
     idx = np.ix_(
         *[
             np.minimum(((np.arange(ts) + 0.5) * (ss / ts)).astype(int), ss - 1)
-            for ts, ss in zip(shape, arr.shape)
+            for ts, ss in zip(shape, arr.shape, strict=False)
         ]
     )
     return arr[idx]
@@ -2195,7 +2195,7 @@ class LabelInspector:
                 ordered = flat_r[order]
                 bounds = np.concatenate(([0], np.cumsum(c)))
             for i, (u, sv, cv) in enumerate(
-                zip(uniq.tolist(), s.tolist(), c.tolist())
+                zip(uniq.tolist(), s.tolist(), c.tolist(), strict=False)
             ):
                 sums[u] = sums.get(u, 0.0) + sv
                 counts[u] = counts.get(u, 0) + cv
@@ -3009,7 +3009,7 @@ class LabelInspector:
         where = np.nonzero(mask)
         box = tuple(
             slice(max(int(c.min()) - 1, 0), min(int(c.max()) + 2, n))
-            for c, n in zip(where, mask.shape)
+            for c, n in zip(where, mask.shape, strict=False)
         )
         sub_mask = mask[box]
         structure = ndi.generate_binary_structure(mask.ndim, mask.ndim)
@@ -3430,7 +3430,7 @@ class LabelInspector:
         where = np.nonzero(mask)
         box = tuple(
             slice(max(int(c.min()) - pad, 0), min(int(c.max()) + pad + 1, n))
-            for c, n in zip(where, mask.shape)
+            for c, n in zip(where, mask.shape, strict=False)
         )
         lbl = sub[box]
         raw = np.asarray(raw_t[box], dtype=np.float32)
@@ -3485,7 +3485,7 @@ class LabelInspector:
             return
 
         offsets = [b.start for b in box]
-        coords = tuple(c + o for c, o in zip(np.nonzero(new), offsets))
+        coords = tuple(c + o for c, o in zip(np.nonzero(new), offsets, strict=False))
         index = coords if t is None else (t, *coords)
         if isinstance(data, _DaskFancyIndexWrapper):
             data[index] = label_id
@@ -3717,7 +3717,7 @@ class LabelInspector:
 
         coord = tuple(int(c) for c in coord)
         if len(coord) != sub.ndim or any(
-            not 0 <= c < n for c, n in zip(coord, sub.shape)
+            not 0 <= c < n for c, n in zip(coord, sub.shape, strict=False)
         ):
             self.viewer.status = (
                 "Add: the clicked point is outside the label image."
@@ -3761,7 +3761,7 @@ class LabelInspector:
         pad = max_px + smooth_px + 8
         box = tuple(
             slice(max(c - pad, 0), min(c + pad + 1, n))
-            for c, n in zip(coord[-2:], sub.shape[-2:])
+            for c, n in zip(coord[-2:], sub.shape[-2:], strict=False)
         )
         if sub.ndim == 3:
             z = coord[0]
@@ -3773,7 +3773,7 @@ class LabelInspector:
             box = (z_range, *box)
         lbl = np.asarray(sub[box])
         raw = np.asarray(raw_t[box], dtype=np.float32)
-        local = tuple(c - b.start for c, b in zip(coord, box))
+        local = tuple(c - b.start for c, b in zip(coord, box, strict=False))
 
         # Starting the worker loads a ~900 MB checkpoint, so the first click
         # of a session pauses for a few seconds; later ones are ~0.2 s/plane.
@@ -3844,7 +3844,7 @@ class LabelInspector:
 
         new_id = self._allocate_new_id(labels_layer)
         offsets = [b.start for b in box]
-        coords = tuple(c + o for c, o in zip(np.nonzero(new), offsets))
+        coords = tuple(c + o for c, o in zip(np.nonzero(new), offsets, strict=False))
         index = coords if t is None else (t, *coords)
         if isinstance(data, _DaskFancyIndexWrapper):
             data[index] = new_id

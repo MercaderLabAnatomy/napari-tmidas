@@ -3,7 +3,6 @@
 Tests for label-based image cropping functionality.
 """
 
-import os
 import tempfile
 from pathlib import Path
 
